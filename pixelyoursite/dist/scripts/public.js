@@ -592,6 +592,8 @@
         }
         function loadPixels() {
 
+            awaitPageServerEvents();
+
             Utils.refreshAddonPixels();
 
             if (!options.gdpr.all_disabled_by_api) {
@@ -845,10 +847,442 @@
             return validateEmail(value) ? undefined : value;
         }
 
+        /*
+         * Server copies of browser events: collected for a short window and sent
+         * to one endpoint (pys/v1/events) in one request, whatever the platform.
+         * Leaving the page sends what is collected with sendBeacon.
+         */
+        var SERVER_EVENTS_WINDOW_MS = 300;
+        var SERVER_EVENTS_MAX = 50;
+        var SERVER_EVENTS_PART_BYTES = 24576;
+        var SERVER_EVENTS_MAX_BYTES = 65536;
+        var SERVER_EVENTS_OFF_KEY = 'pys_events_endpoint_off';
+        // Sent at once: a page change usually follows them.
+        var SERVER_EVENTS_URGENT = [ 'automatic_event_internal_link', 'automatic_event_outbound_link', 'automatic_event_form' ];
+        // Pixels start at different times (consent, identity): page-load
+        // events wait for each other, at most this long.
+        var SERVER_EVENTS_PAGE_WAIT_MS = 5000;
+        // A send delayed by this much or less keeps the window open for itself.
+        var SERVER_EVENTS_SHORT_DELAY_MS = 1000;
+        // Part of the browser keepalive quota (64 KB) for visible sends; the rest
+        // stays for the beacon on the way out.
+        var SERVER_EVENTS_KEEPALIVE_BYTES = 32768;
+        // A page being replaced rejects its requests just before pagehide.
+        var SERVER_EVENTS_FAILED_WAIT_MS = 1000;
+
+        var serverEventsQueue = [];
+        var serverEventsTimer = null;
+        var serverEventsFirstAt = 0;
+        var serverEventsHoldUntil = 0;
+        var serverEventsAwaited = {};
+        // Pixels that already fired their static events: a consent plugin may load them before loadPixels().
+        var serverEventsPageFired = {};
+        var serverEventsDelayed = [];
+        var serverEventsReleasing = false;
+        var serverEventsKeepalive = 0;
+        var serverEventsUrgent = false;
+        var serverEventsListening = false;
+        var serverEventsLeft = false;
+        var serverEventsPageHides = 0;
+        var serverEventsDisabled = false;
+
+        function byteLength( text ) {
+            try {
+                return new Blob( [ text ] ).size;
+            } catch ( e ) {
+                return text.length * 3;
+            }
+        }
+
+        function serverEventsOff() {
+            if ( serverEventsDisabled ) {
+                return true;
+            }
+            try {
+                return sessionStorage.getItem( SERVER_EVENTS_OFF_KEY ) === '1';
+            } catch ( e ) {
+                return false;
+            }
+        }
+
+        function serverEventsAvailable() {
+            return !!options.serverEventsUrl && !!window.fetch && !!window.Blob && !Utils.isBot() && !serverEventsOff();
+        }
+
+        // The endpoint is closed (old core, WAF, security plugin): this session
+        // uses the platform routes.
+        function switchServerEventsOff() {
+            serverEventsDisabled = true;
+            try {
+                sessionStorage.setItem( SERVER_EVENTS_OFF_KEY, '1' );
+            } catch ( e ) {}
+        }
+
+        function listenServerEvents() {
+            if ( serverEventsListening ) {
+                return;
+            }
+            serverEventsListening = true;
+
+            document.addEventListener( 'visibilitychange', function () {
+                if ( document.visibilityState === 'hidden' ) {
+                    leaveServerEvents();
+                }
+            } );
+            // visibilitychange alone misses some exits, pagehide alone misses
+            // a closing browser.
+            window.addEventListener( 'pagehide', function () {
+                serverEventsLeft = true;
+                serverEventsPageHides++;
+                leaveServerEvents();
+            } );
+            window.addEventListener( 'pageshow', function ( e ) {
+                if ( e.persisted ) {
+                    serverEventsLeft = false;
+                    serverEventsKeepalive = 0;
+                }
+            } );
+        }
+
+        // The page may be gone soon: delayed copies go now, with the rest.
+        function leaveServerEvents() {
+            serverEventsReleasing = true;
+            serverEventsDelayed.slice().forEach( sendDelayedServerEvent );
+            serverEventsReleasing = false;
+            flushServerEvents( true );
+        }
+
+        function serverEventPlatform( data ) {
+            if ( data.action === 'pys_openai_api_event' && window.pysOpenAIRest ) {
+                return 'openai';
+            }
+            if ( data.action === 'pys_api_event' && data.pixel === 'facebook' && window.pysFacebookRest ) {
+                return 'facebook';
+            }
+            return null;
+        }
+
+        function serverEventsHeld() {
+            if ( Date.now() >= serverEventsHoldUntil ) {
+                return false;
+            }
+            if ( Object.keys( serverEventsAwaited ).length ) {
+                return true;
+            }
+            return serverEventsDelayed.some( function ( item ) {
+                return item.short;
+            } );
+        }
+
+        function scheduleServerEvents() {
+            if ( !serverEventsQueue.length ) {
+                return;
+            }
+            if ( serverEventsTimer ) {
+                clearTimeout( serverEventsTimer );
+            }
+            var at = serverEventsHeld() ? serverEventsHoldUntil : serverEventsFirstAt + SERVER_EVENTS_WINDOW_MS;
+            serverEventsTimer = setTimeout( function () {
+                serverEventsTimer = null;
+                flushServerEvents( false );
+            }, Math.max( 0, at - Date.now() ) );
+        }
+
+        /**
+         * Pixels whose page-load server copies come from the browser: the window
+         * stays open until each has fired its static events.
+         */
+        function awaitPageServerEvents() {
+            if ( !serverEventsAvailable() || !options.staticEvents ) {
+                return;
+            }
+            var staticFromBrowser = options.ajaxForServerEvent && options.ajaxForServerStaticEvent;
+            [ 'facebook', 'openai', 'pinterest' ].forEach( function ( slug ) {
+                var events = options.staticEvents[ slug ];
+                if ( serverEventsPageFired[ slug ] || !events || !options[ slug ] || !options[ slug ].serverApiEnabled || !Utils.consentGiven( slug ) ) {
+                    return;
+                }
+                var fromBrowser = staticFromBrowser || Object.keys( events ).some( function ( id ) {
+                    return events[ id ].some( function ( event ) {
+                        return event.ajaxFire;
+                    } );
+                } );
+                if ( fromBrowser ) {
+                    serverEventsAwaited[ slug ] = true;
+                }
+            } );
+            if ( Object.keys( serverEventsAwaited ).length ) {
+                serverEventsHoldUntil = Math.max( serverEventsHoldUntil, Date.now() + SERVER_EVENTS_PAGE_WAIT_MS );
+                // Events already queued by early pixels wait for the rest too.
+                scheduleServerEvents();
+            }
+        }
+
+        function pageServerEventsFired( slug ) {
+            serverEventsPageFired[ slug ] = true;
+            if ( serverEventsAwaited[ slug ] ) {
+                delete serverEventsAwaited[ slug ];
+                scheduleServerEvents();
+            }
+        }
+
+        function delayServerEvent( json, delay ) {
+            var item = { json: json, short: delay <= SERVER_EVENTS_SHORT_DELAY_MS };
+            item.timer = setTimeout( function () {
+                sendDelayedServerEvent( item );
+            }, delay );
+            // Only copies the collector carries: the rest go by admin-ajax.
+            if ( serverEventPlatform( json ) && serverEventsAvailable() ) {
+                serverEventsDelayed.push( item );
+                listenServerEvents();
+                if ( item.short ) {
+                    serverEventsHoldUntil = Math.max( serverEventsHoldUntil, Date.now() + delay + 100 );
+                }
+            }
+        }
+
+        function sendDelayedServerEvent( item ) {
+            clearTimeout( item.timer );
+            var i = serverEventsDelayed.indexOf( item );
+            if ( i !== -1 ) {
+                serverEventsDelayed.splice( i, 1 );
+            }
+            Utils.sendServerAjaxRequest( options.ajaxUrl, item.json );
+        }
+
+        /**
+         * @param {string}   platform
+         * @param {Object}   data     Event fields as the platform route takes them
+         * @param {Function} fallback Sends this one event the old way
+         * @return {boolean} False when the collector is off: the caller sends the old way
+         */
+        function queueServerEvent( platform, data, fallback ) {
+            if ( !serverEventsAvailable() ) {
+                return false;
+            }
+            listenServerEvents();
+
+            var event = {
+                platform: platform,
+                event: data.event,
+                event_slug: data.event_slug,
+                ids: data.ids || [],
+                eventID: data.event_id || data.eventID || '',
+                // Copied now: callers change their params object after the call.
+                data: Utils.clone( data.data || {} ),
+                woo_order: data.woo_order || 0,
+                edd_order: data.edd_order || 0
+            };
+            if ( data.order_key ) {
+                event.order_key = data.order_key;
+            }
+            if ( data.url && data.url !== window.location.href ) {
+                event.url = data.url;
+            }
+            if ( data.referrer_url && data.referrer_url !== pageReferrer ) {
+                event.referrer_url = data.referrer_url;
+            }
+
+            var item = { event: event, fallback: fallback, bytes: byteLength( JSON.stringify( event ) ) };
+
+            // Too big for the endpoint: the platform route has no such limit.
+            if ( item.bytes + byteLength( serverEventsBody( [] ) ) > SERVER_EVENTS_MAX_BYTES ) {
+                fallback();
+                return true;
+            }
+
+            if ( !serverEventsQueue.length ) {
+                serverEventsFirstAt = Date.now();
+            }
+            serverEventsQueue.push( item );
+
+            if ( serverEventsReleasing ) {
+                return true;
+            }
+
+            // Timers are slowed down on a hidden page.
+            if ( document.visibilityState === 'hidden' ) {
+                flushServerEvents( true );
+            } else if ( SERVER_EVENTS_URGENT.indexOf( event.event_slug ) !== -1 ) {
+                // All pixels of one click queue in the same task: one request,
+                // sent before the page starts to leave.
+                if ( !serverEventsUrgent ) {
+                    serverEventsUrgent = true;
+                    Promise.resolve().then( function () {
+                        serverEventsUrgent = false;
+                        flushServerEvents( true );
+                    } );
+                }
+            } else {
+                scheduleServerEvents();
+            }
+
+            return true;
+        }
+
+        function serverEventsBody( items ) {
+            return JSON.stringify( {
+                page: { url: window.location.href, referrer: pageReferrer },
+                events: items.map( function ( item ) {
+                    return item.event;
+                } )
+            } );
+        }
+
+        function splitServerEvents( items ) {
+            var parts = [];
+            var part = [];
+            var size = byteLength( serverEventsBody( [] ) );
+            var base = size;
+
+            items.forEach( function ( item ) {
+                if ( part.length && ( part.length >= SERVER_EVENTS_MAX || size + item.bytes + 1 > SERVER_EVENTS_PART_BYTES ) ) {
+                    parts.push( part );
+                    part = [];
+                    size = base;
+                }
+                part.push( item );
+                size += item.bytes + 1;
+            } );
+            if ( part.length ) {
+                parts.push( part );
+            }
+
+            return parts;
+        }
+
+        /**
+         * @param {boolean} leaving The page may be gone before a response comes
+         */
+        function flushServerEvents( leaving ) {
+            if ( serverEventsTimer ) {
+                clearTimeout( serverEventsTimer );
+                serverEventsTimer = null;
+            }
+            if ( !serverEventsQueue.length ) {
+                return;
+            }
+
+            // Taken out now: nothing is sent twice.
+            var items = serverEventsQueue.splice( 0 );
+
+            if ( serverEventsOff() ) {
+                items.forEach( function ( item ) {
+                    item.fallback();
+                } );
+                return;
+            }
+
+            splitServerEvents( items ).forEach( function ( part ) {
+                sendServerEventsPart( part, leaving );
+            } );
+        }
+
+        /**
+         * keepalive while our own requests in flight stay within limit: the
+         * request lives on if the page goes away. Never sent twice: a rejected
+         * promise does not mean the request did not leave (the page going away
+         * or a script wrapping fetch rejects it after the send).
+         */
+        function postServerEvents( body, limit ) {
+            var bytes = byteLength( body );
+            var keepalive = serverEventsKeepalive + bytes <= limit;
+            if ( keepalive ) {
+                serverEventsKeepalive += bytes;
+            }
+            var request = fetch( options.serverEventsUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: body,
+                credentials: 'same-origin',
+                keepalive: keepalive
+            } );
+            if ( keepalive ) {
+                var release = function () {
+                    serverEventsKeepalive = Math.max( 0, serverEventsKeepalive - bytes );
+                };
+                request.then( release, release );
+            }
+            return request;
+        }
+
+        function sendServerEventsPart( part, leaving ) {
+            var body = serverEventsBody( part );
+
+            if ( leaving ) {
+                if ( options.useSendBeacon && navigator.sendBeacon && byteLength( body ) <= SERVER_EVENTS_MAX_BYTES ) {
+                    try {
+                        if ( navigator.sendBeacon( options.serverEventsUrl, new Blob( [ body ], { type: 'application/json' } ) ) ) {
+                            return;
+                        }
+                    } catch ( e ) {}
+                }
+                postServerEvents( body, SERVER_EVENTS_MAX_BYTES ).catch( function () {} );
+                return;
+            }
+
+            postServerEvents( body, SERVER_EVENTS_KEEPALIVE_BYTES )
+                .then( function ( response ) {
+                    onServerEventsResponse( response, part );
+                }, function ( e ) {
+                    serverEventsFailed( part, e );
+                } )
+                .catch( function () {} );
+        }
+
+        // Blocked by the network (ad blocker on the URL): the request did not go out.
+        function serverEventsFailed( part, e ) {
+            // Decided a moment later: if the page is going away, that and not the
+            // network rejected the request, and the timer never fires or finds it gone.
+            var pageHides = serverEventsPageHides;
+            setTimeout( function () {
+                if ( serverEventsLeft || serverEventsPageHides !== pageHides ) {
+                    return;
+                }
+                if ( options.debug ) {
+                    console.log( 'PYS: server events request failed, using the platform routes:', e );
+                }
+                fallBackServerEvents( part );
+            }, SERVER_EVENTS_FAILED_WAIT_MS );
+        }
+
+        function fallBackServerEvents( part ) {
+            switchServerEventsOff();
+            // After pagehide a second copy could follow a beacon already sent.
+            if ( !serverEventsLeft ) {
+                part.forEach( function ( item ) {
+                    item.fallback();
+                } );
+            }
+        }
+
+        function onServerEventsResponse( response, part ) {
+            if ( [ 401, 403, 404, 405 ].indexOf( response.status ) !== -1 ) {
+                fallBackServerEvents( part );
+                return;
+            }
+
+            // 429 / 5xx: the old routes would only add load. Rejected and skipped events are not repeated.
+            if ( !response.ok || !options.debug ) {
+                return;
+            }
+
+            response.json().then( function ( answer ) {
+                ( answer && answer.results || [] ).forEach( function ( result, i ) {
+                    if ( result.status !== 'accepted' && part[ i ] ) {
+                        console.log( 'PYS: server event ' + result.status + ( result.code ? ' (' + result.code + ')' : '' ) + ':', part[ i ].event );
+                    }
+                } );
+            } ).catch( function () {} );
+        }
+
         /**
          * PUBLIC API
          */
         return {
+
+            queueServerEvent: queueServerEvent,
+
             PRODUCT_SIMPLE : 0,
             PRODUCT_VARIABLE : 1,
             PRODUCT_BUNDLE : 2,
@@ -1062,7 +1496,7 @@
 
             manageCookies: function () {
 
-                if ( typeof options.cookie === 'undefined' ) {
+                if ( typeof options.cookie === 'undefined' || Utils.isBot() ) {
                     return;
                 }
 
@@ -1285,15 +1719,29 @@
                 return res;
             },
 
-            sendServerAjaxRequest : function(url, data) {
-                if (data.action === 'pys_api_event' && data.pixel === 'facebook' && window.pysFacebookRest) {
-                    // Use Facebook REST API
-                    this.sendRestAPIRequest(data, 'facebook');
-                    return;
-                }
+            isLinkEvent: function ( event ) {
+                return event.e_id === 'automatic_event_internal_link' || event.e_id === 'automatic_event_outbound_link';
+            },
 
-                if (data.action === 'pys_openai_api_event' && window.pysOpenAIRest) {
-                    this.sendRestAPIRequest(data, 'openai');
+            // No timer without a delay: a link click may leave the page before it fires.
+            sendServerEventAfter: function ( json, delay ) {
+                if ( delay > 0 ) {
+                    delayServerEvent( json, delay );
+                } else {
+                    Utils.sendServerAjaxRequest( options.ajaxUrl, json );
+                }
+            },
+
+            sendServerAjaxRequest : function(url, data) {
+                var platform = serverEventPlatform( data );
+
+                if (platform) {
+                    var sendAlone = function () {
+                        Utils.sendRestAPIRequest(data, platform);
+                    };
+                    if (!queueServerEvent(platform, data, sendAlone)) {
+                        sendAlone();
+                    }
                     return;
                 }
 
@@ -1699,6 +2147,7 @@
 
                 }
 
+                pageServerEventsFired( pixel );
             },
 
             /**
@@ -2053,6 +2502,10 @@
             },
 
             consentGiven: function (pixel) {
+
+                if ( Utils.isBot() ) {
+                    return false;
+                }
 
                 /**
                  * ConsentMagic
@@ -3056,14 +3509,11 @@
                             json.referrer_url = pageReferrer;
                         }
 
-                        if (allData.e_id === "automatic_event_internal_link" || allData.e_id === "automatic_event_outbound_link") {
-                            setTimeout(() => Utils.sendServerAjaxRequest(options.ajaxUrl, json), 500);
-                        } else if (allData.type != 'static') {
-                            Utils.sendServerAjaxRequest(options.ajaxUrl, json);
-                        }
-
-                        if ( ( allData.type == 'static' && options.ajaxForServerStaticEvent ) || ( allData.hasOwnProperty( 'ajaxFire' ) && allData.ajaxFire ) ) {
-                            Utils.sendServerAjaxRequest( options.ajaxUrl, json );
+                        // One copy per event, whatever flags it carries.
+                        if ( Utils.isLinkEvent( allData ) || allData.type != 'static' ) {
+                            Utils.sendServerEventAfter( json, 0 );
+                        } else if ( options.ajaxForServerStaticEvent || ( allData.hasOwnProperty( 'ajaxFire' ) && allData.ajaxFire ) ) {
+                            Utils.sendServerEventAfter( json, 0 );
                         }
                     }
                 }
@@ -4386,9 +4836,7 @@
 
             let wait = name === 'page_viewed' ? 500 : 0;
 
-            setTimeout(function () {
-                Utils.sendServerAjaxRequest(options.ajaxUrl, json);
-            }, wait);
+            Utils.sendServerEventAfter(json, wait);
         }
 
         /**
@@ -5230,7 +5678,7 @@
                                     if (extensions.includes(extension)) {
 
                                         if( pixels[i] == "tiktok" || pixels[i] == "reddit" ) {
-                                            getPixelBySlag(pixels[i]).fireEvent(tikEvent.name, event);
+                                            getPixelBySlag(pixels[i]).fireEvent(event.name, event);
                                         } else {
                                             if (options.enable_remove_download_url_param) {
                                                 href = stripUrlQuery(href);

@@ -871,11 +871,13 @@ class ServerEventHelper {
         }
         if ( ! pys_meta_event_covers_whole_order( $order, $data, $products ) ) {
             PYS()->getLog()->debug( "Meta net_revenue skipped for order #{$order->get_id()}: the event does not cover the whole order (products differ, or quantity unknown)" );
+            PurchaseReportRecord::noteNetRevenue( $order, array( 'state' => 'skipped', 'reason' => 'whole_order' ) );
             return;
         }
         $net = pys_cog_get_order_net_revenue( $order );
         if ( $net === null ) {
             PYS()->getLog()->debug( "Meta net_revenue skipped for order #{$order->get_id()}: profit unavailable, zero or negative" );
+            PurchaseReportRecord::noteNetRevenue( $order, null );
             return;
         }
         // A future SDK may know the field itself; adding it as a custom
@@ -890,6 +892,7 @@ class ServerEventHelper {
         }
         $customProperties['net_revenue'] = (float) $net;
         PYS()->getLog()->debug( "Meta net_revenue added for order #{$order->get_id()}: {$net}" );
+        PurchaseReportRecord::noteNetRevenue( $order, array( 'state' => 'added', 'reason' => '', 'value' => (float) $net ) );
     }
 
     /**

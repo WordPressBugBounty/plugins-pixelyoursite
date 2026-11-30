@@ -26,6 +26,11 @@ class EventsManager {
         add_action( 'wp_enqueue_scripts', array( $this, 'setupEventsParams' ),14 );
         $this->setupEddButtonHooks();
         add_action( 'wp_enqueue_scripts', array( $this, 'outputData' ),15 );
+        // Block themes render product grids before wp_head, so these hooks cannot wait for setupEventsParams().
+        add_action( 'woocommerce_after_shop_loop_item', array( $this, 'setupWooLoopProductData' ) );
+        add_filter( 'woocommerce_blocks_product_grid_item_html', array( $this, 'setupWooBlocksProductData' ), 10, 3 );
+        add_filter( 'jet-woo-builder/elementor-views/frontend/archive-item-content', array( $this, 'setupWooBlocksProductData' ), 10, 3 );
+        add_filter( 'render_block_woocommerce/product-button', array( $this, 'setupWooProductButtonBlockData' ), 10, 3 );
         add_action( 'wp_head', array( $this, 'outputBotDetection' ), 0 );
         add_action( 'wp_head', array( $this, 'outputPbidPrefetch' ), 1 );
 		add_action( 'wp_footer', array( $this, 'outputNoScriptData' ), 10 );
@@ -240,6 +245,7 @@ class EventsManager {
 			'ajaxForServerEvent'               => PYS()->getOption( 'server_event_use_ajax' ),
             "ajaxForServerStaticEvent"         => PYS()->getOption( 'server_static_event_use_ajax' ),
             "useSendBeacon"                     => PYS()->getOption( 'use_send_beacon' ),
+            "serverEventsUrl"                   => rest_url( EventsEndpoint::REST_NAMESPACE . EventsEndpoint::ROUTE ),
 			"send_external_id"                 => PYS()->getOption( 'send_external_id' ),
 			"external_id_expire"               => PYS()->getOption( 'external_id_expire' ),
             "track_cookie_for_subdomains"      => PYS()->getOption( 'track_cookie_for_subdomains' ),
@@ -512,7 +518,6 @@ class EventsManager {
                     && isEventEnabled( 'woo_add_to_cart_enabled')
                     && PYS()->getOption( 'woo_add_to_cart_on_button_click' )
             ) {
-                add_action( 'woocommerce_after_shop_loop_item', array( $this, 'setupWooLoopProductData' ) );
                 add_action( 'woocommerce_after_add_to_cart_button', 'PixelYourSite\EventsManager::setupWooSingleProductData' );
 
                 // The net for themes and page builders that never fire the button hook, where
@@ -522,12 +527,10 @@ class EventsManager {
                 if ( is_product() ) {
                     add_action( 'wp_footer', 'PixelYourSite\EventsManager::setupWooSingleProductData', 5 );
                 }
-                add_filter( 'woocommerce_blocks_product_grid_item_html', array( $this, 'setupWooBlocksProductData' ), 10, 3 );
-                add_filter('jet-woo-builder/elementor-views/frontend/archive-item-content', array( $this, 'setupWooBlocksProductData' ),10, 3);
             }
         }
 
-        if(!PYS()->is_user_agent_bot()){
+        if ( ! PYS()->skip_server_events_for_bot() ) {
             if( count($this->facebookServerEvents ) > 0
                 && Facebook()->enabled()
                 && Facebook()->isServerApiEnabled()
@@ -649,6 +652,12 @@ class EventsManager {
 
         $event->addPayload(['eventID'=>$this->uniqueId[$event_getId]]);
 
+        // Without consent PHP sends nothing: the browser sends the copy once consent is given.
+        if ( in_array( $pixel->getSlug(), array( 'facebook', 'pinterest', 'openai' ), true )
+            && ! Consent()->mayFire( $pixel->getSlug() ) ) {
+            $event->addPayload( array( 'ajaxFire' => true ) );
+        }
+
         $eventData = $event->getData();
         $eventData = $this::filterEventParams($eventData,$slug,['event_id'=>$event->getId(),'pixel'=>$pixel->getSlug()]);
 
@@ -735,18 +744,63 @@ class EventsManager {
     }
 
 
+    /**
+     * Whether product cards carry add-to-cart data for the browser.
+     *
+     * @return bool
+     */
+    private function wooCardDataNeeded() {
+        return isWooCommerceActive() && EventsWoo()->isEnabled()
+            && PYS()->getOption( 'woo_add_to_cart_catch_method' ) === 'add_cart_js'
+            && isEventEnabled( 'woo_add_to_cart_enabled' )
+            && PYS()->getOption( 'woo_add_to_cart_on_button_click' );
+    }
+
     public function setupWooLoopProductData()
     {
         global $product;
 
+        if ( ! $this->wooCardDataNeeded() ) {
+            return;
+        }
         $this->setupWooProductData($product);
     }
 
     public function setupWooBlocksProductData($html, $data, $product)
     {
-
+        if ( ! $this->wooCardDataNeeded() ) {
+            return $html;
+        }
+        ob_start();
         $this->setupWooProductData($product);
-        return $html;
+        return $html . ob_get_clean();
+    }
+
+    /**
+     * Add-to-cart data for the product button block (Product Collection, block themes).
+     *
+     * @param string         $block_content Rendered button.
+     * @param array          $block         Parsed block.
+     * @param \WP_Block|null $instance      Block instance; its context holds the product id.
+     * @return string
+     */
+    public function setupWooProductButtonBlockData( $block_content, $block, $instance = null ) {
+        if ( ! $this->wooCardDataNeeded() ) {
+            return $block_content;
+        }
+
+        $product = null;
+        if ( $instance instanceof \WP_Block && ! empty( $instance->context['postId'] ) ) {
+            $product = wc_get_product( (int) $instance->context['postId'] );
+        }
+        if ( ! $product && isset( $GLOBALS['product'] ) ) {
+            $product = $GLOBALS['product'];
+        }
+
+        ob_start();
+        $this->setupWooProductData( $product );
+
+        return $block_content . ob_get_clean();
     }
 
     public function setupWooProductData($product) {

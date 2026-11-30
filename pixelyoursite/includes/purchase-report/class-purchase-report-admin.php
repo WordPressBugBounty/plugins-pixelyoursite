@@ -307,6 +307,7 @@ class PurchaseReportAdmin {
 		return array(
 			'type'         => $type,
 			'report'       => $report,
+			'extras'       => PurchaseReportExtras::forOrder( $type, (int) $order_id ),
 			'visit'        => PurchaseReportOrderData::visit( $type, (int) $order_id ),
 			'identifiers'  => PurchaseReportOrderData::identifiers( $type, (int) $order_id ),
 			'ad_click'     => PurchaseReportOrderData::adClickPlatforms( $type, (int) $order_id ),

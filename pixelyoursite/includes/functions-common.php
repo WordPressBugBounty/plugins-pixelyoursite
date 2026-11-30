@@ -72,38 +72,42 @@ function pys_get_current_page_url( $with_query = true ) {
 }
 
 /**
- * Read the session-entry referrer URL captured by the frontend JS.
+ * Where an outgoing server-side event request is being made.
  *
- * The frontend stores the visitor's first external referrer of the session
- * in the `pys_session_entry_referrer` session cookie. This helper is the
- * LAST-resort fallback for orphan server-only events that arrive without
- * a per-page payload (e.g. async loopback without snapshot, cron jobs).
+ * - 'cron'     WP-Cron;
+ * - 'cli'      command line;
+ * - 'detached' the response is already with the visitor, but this PHP worker
+ *              is still serving the request (see pys_detach_response());
+ * - 'request'  a visitor is waiting for this request.
  *
- * @return string Validated absolute URL, or '' when missing/invalid.
+ * @return string
  */
+function pys_server_request_context() {
+    if ( ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) || ( defined( 'DOING_CRON' ) && DOING_CRON ) ) {
+        return 'cron';
+    }
+    if ( PHP_SAPI === 'cli' ) {
+        return 'cli';
+    }
+    if ( defined( 'PYS_RESPONSE_DETACHED' ) && PYS_RESPONSE_DETACHED ) {
+        return 'detached';
+    }
+
+    return 'request';
+}
+
 /**
  * Is the current request one where nobody is waiting for a response?
  *
- * Queue processing runs on WP-Cron, so there we can afford to wait a long time
- * for a platform to answer. In a normal page or AJAX request a visitor is on the
- * other end and the timeout has to be a limit, not a hope.
+ * Only cron and CLI: there we can afford to wait a long time for a platform.
+ * A detached request is not background work: the visitor already has the
+ * response, but the PHP worker is held for as long as the platform takes,
+ * so it keeps the short timeouts.
  *
  * @return bool
  */
 function pys_is_background_request() {
-    if ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) {
-        return true;
-    }
-    if ( defined( 'DOING_CRON' ) && DOING_CRON ) {
-        return true;
-    }
-    // Set once a response has been handed to the client via
-    // fastcgi_finish_request(): from that point the request is background work.
-    if ( defined( 'PYS_RESPONSE_DETACHED' ) && PYS_RESPONSE_DETACHED ) {
-        return true;
-    }
-
-    return PHP_SAPI === 'cli';
+    return in_array( pys_server_request_context(), array( 'cron', 'cli' ), true );
 }
 
 /**
@@ -136,8 +140,8 @@ function pys_detach_response() {
 
     $finish();
 
-    // Nobody waits any more, so outgoing requests may use the background
-    // timeouts (see pys_is_background_request()).
+    // The visitor no longer waits, but the worker does; see
+    // pys_server_request_context().
     if ( ! defined( 'PYS_RESPONSE_DETACHED' ) ) {
         define( 'PYS_RESPONSE_DETACHED', true );
     }
@@ -190,7 +194,8 @@ function pys_run_after_rest_response( $task ) {
  * (or the whole queue batch) for as long as PHP allowed.
  *
  * Filter with pys_server_request_timeout to raise or lower it; the second
- * argument tells you whether this is a background (cron/CLI) request.
+ * argument tells you whether this is a background (cron/CLI) request, the third
+ * is the context from pys_server_request_context().
  *
  * @return int
  */
@@ -198,7 +203,7 @@ function pys_server_request_timeout() {
     $background = pys_is_background_request();
     $timeout    = $background ? 20 : 10;
 
-    $timeout = (int) apply_filters( 'pys_server_request_timeout', $timeout, $background );
+    $timeout = (int) apply_filters( 'pys_server_request_timeout', $timeout, $background, pys_server_request_context() );
 
     return max( 1, $timeout );
 }
@@ -208,7 +213,7 @@ function pys_server_request_timeout() {
  *
  * Kept well below the total timeout: failing to open a socket at all is a
  * different kind of problem from a slow response, and it is the case that hurts
- * most when DNS or routing is broken.
+ * most when DNS or routing is broken. Same filter arguments as above.
  *
  * @return int
  */
@@ -216,7 +221,7 @@ function pys_server_connect_timeout() {
     $background = pys_is_background_request();
     $timeout    = $background ? 10 : 5;
 
-    $timeout = (int) apply_filters( 'pys_server_connect_timeout', $timeout, $background );
+    $timeout = (int) apply_filters( 'pys_server_connect_timeout', $timeout, $background, pys_server_request_context() );
 
     return max( 1, $timeout );
 }
@@ -959,6 +964,8 @@ function pys_cog_get_order_lines( $order ) {
         $quantity = $item->get_quantity();
         $line     = [
             'product'      => $product ? $product : null,
+            'product_id'   => (int) $item->get_product_id(),
+            'name'         => (string) $item->get_name(),
             'quantity'     => $quantity,
             'total'        => (float) $item->get_total(),
             'total_tax'    => (float) $item->get_total_tax(),
@@ -1270,24 +1277,51 @@ function getProductCogOrder( $args ) {
  * @return bool
  */
 function poasAllProductsHaveCost( $order ) {
+    $check = pys_cog_order_cost_check( $order );
+
+    return $check['available'] && empty( $check['missing'] );
+}
+
+/**
+ * Which products of an order have no Cost of Goods, by the selected source.
+ * The check behind poasAllProductsHaveCost(), with the products named so a
+ * report can say what to fix.
+ *
+ * @param \WC_Order $order
+ * @return array{source: string, available: bool, missing: array<int, array{id: int, name: string}>}
+ *               'available' is false when the selected source cannot be read;
+ *               'missing' lists the order lines without a cost (id is the
+ *               product's id, 0 for a deleted product).
+ */
+function pys_cog_order_cost_check( $order ) {
     $source = pys_cog_get_source();
+    $check  = array(
+        'source'    => $source,
+        'available' => true,
+        'missing'   => array(),
+    );
 
     // wc_cog / auto: every product line has to resolve to a cost; a deleted product does not
     if ( $source !== 'pixel_cog' ) {
         if ( ! pys_cog_source_is_available() ) {
-            return false;
+            $check['available'] = false;
+            return $check;
         }
         foreach ( pys_cog_get_order_lines( $order ) as $line ) {
             if ( $line['product'] === null || $line['cost'] === null ) {
-                return false;
+                $check['missing'][] = array(
+                    'id'   => $line['product'] === null ? 0 : (int) $line['product_id'],
+                    'name' => (string) $line['name'],
+                );
             }
         }
-        return true;
+        return $check;
     }
 
     // PYS COG plugin: cascade through product → parent → category → global
     if ( ! isPixelCogActive() ) {
-        return false;
+        $check['available'] = false;
+        return $check;
     }
 
     $global_cost = get_option( '_pixel_cost_of_goods_cost_val' );
@@ -1327,10 +1361,27 @@ function poasAllProductsHaveCost( $order ) {
         }
 
         // No cost found at any level
-        return false;
+        $check['missing'][] = array(
+            'id'   => (int) $item->get_product_id(),
+            'name' => (string) $item->get_name(),
+        );
     }
 
-    return true;
+    return $check;
+}
+
+/**
+ * The products without a cost in the shape the order's profit record keeps:
+ * the first few named, all of them counted.
+ *
+ * @param array $check pys_cog_order_cost_check() value
+ * @return array{missing: array<int, array{id: int, name: string}>, missing_count: int}
+ */
+function pys_cog_missing_for_record( array $check ) {
+    return array(
+        'missing'       => array_slice( $check['missing'], 0, PurchaseReportRecord::MISSING_COST_MAX ),
+        'missing_count' => count( $check['missing'] ),
+    );
 }
 
 /**
@@ -3603,4 +3654,100 @@ function pys_rest_is_same_origin( $request ) {
     }
 
     return in_array( strtolower( $host ), pys_site_hosts(), true );
+}
+
+/**
+ * Recognise the visitor a REST tracking request belongs to.
+ *
+ * The tracking routes have no nonce, so WordPress treats them as anonymous
+ * (rest_cookie_check_errors()). The logged-in cookie is validated again, as
+ * pys/v1/dynamic-options does. It identifies, it does not authorize.
+ *
+ * @return bool Whether a user was set and has to be unset afterwards.
+ */
+function pys_rest_authenticate_visitor() {
+    if ( get_current_user_id() > 0 ) {
+        return false; // Already recognised; not ours to change or restore.
+    }
+
+    if ( ! defined( 'LOGGED_IN_COOKIE' ) || empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) ) {
+        return false;
+    }
+
+    $user_id = wp_validate_auth_cookie( sanitize_text_field( wp_unslash( $_COOKIE[ LOGGED_IN_COOKIE ] ) ), 'logged_in' );
+
+    if ( ! $user_id ) {
+        return false;
+    }
+
+    wp_set_current_user( (int) $user_id );
+
+    return true;
+}
+
+/**
+ * Whether a same-origin REST tracking request is over the per-IP limit
+ * (pys_check_permission_rate_limit requests per minute per namespace).
+ *
+ * WordPress runs a route's permission callback twice per request, so the
+ * result is kept per request and the request is counted once. Add-ons with
+ * their own REST namespace call this too.
+ *
+ * @param \WP_REST_Request $request
+ * @param string           $namespace REST namespace, e.g. 'pys-facebook/v1'.
+ * @return bool True when the limit is already reached.
+ */
+function pys_rest_rate_limited( $request, $namespace ) {
+    // Holding the request object keeps it from being matched by a new one.
+    static $last = array();
+
+    if ( ! isset( $last[ $namespace ] ) || $last[ $namespace ][0] !== $request ) {
+        $last[ $namespace ] = array( $request, pys_rest_rate_limit_hit( $namespace ) );
+    }
+
+    return $last[ $namespace ][1];
+}
+
+/**
+ * Counts one request against the per-IP limit of a namespace.
+ *
+ * With a persistent object cache every minute gets its own key. Without
+ * one, transients are wp_options rows, so each IP keeps a single row that
+ * holds the window start and the per-namespace counters.
+ *
+ * @param string $namespace
+ * @return bool True when the limit is already reached.
+ */
+function pys_rest_rate_limit_hit( $namespace ) {
+    $ip    = PYS()->get_user_ip();
+    $limit = max( 1, (int) PYS()->getOption( 'pys_check_permission_rate_limit', 60 ) );
+    $now   = time();
+
+    if ( wp_using_ext_object_cache() ) {
+        // The minute is part of the key: set_transient() restarts the TTL on every write.
+        $key   = 'pys_rl_' . md5( $ip . '_' . $namespace . '_' . (int) floor( $now / 60 ) );
+        $count = (int) get_transient( $key );
+        if ( $count >= $limit ) {
+            return true;
+        }
+        set_transient( $key, $count + 1, 60 );
+        return false;
+    }
+
+    $key   = 'pys_rl_' . md5( $ip );
+    $state = get_transient( $key );
+    if ( ! is_array( $state ) || empty( $state['start'] ) || $now - (int) $state['start'] >= 60 || $now < (int) $state['start'] ) {
+        $state = array(
+            'start'  => $now,
+            'counts' => array(),
+        );
+    }
+    $count = isset( $state['counts'][ $namespace ] ) ? (int) $state['counts'][ $namespace ] : 0;
+    if ( $count >= $limit ) {
+        // Rejected requests do not write, the window still ends on time.
+        return true;
+    }
+    $state['counts'][ $namespace ] = $count + 1;
+    set_transient( $key, $state, 60 );
+    return false;
 }

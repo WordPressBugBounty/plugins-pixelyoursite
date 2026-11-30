@@ -175,7 +175,7 @@ class OpenAI extends Settings implements Pixel {
     const MATCHING_LIMITS = array(
         'email_sha256'        => 3,
         'phone_number_sha256' => 2,
-        'external_id_sha256'  => 20,
+        'external_id_sha256'  => 3,
         'first_name_sha256'   => 1,
         'last_name_sha256'    => 1,
         'country'             => 1,
@@ -907,13 +907,13 @@ class OpenAI extends Settings implements Pixel {
             $product_id = isset( $event->args['productId'] ) ? $event->args['productId'] : null;
 
             if ( ! $product_id ) {
-                return false;
+                return $this->attachEvent( $event, 'items_added', 'contents' );
             }
 
             $product = pysWooGetProduct( $product_id );
 
             if ( ! $product ) {
-                return false;
+                return $this->attachEvent( $event, 'items_added', 'contents' );
             }
 
             $quantity   = isset( $event->args['quantity'] ) ? (int) $event->args['quantity'] : 1;

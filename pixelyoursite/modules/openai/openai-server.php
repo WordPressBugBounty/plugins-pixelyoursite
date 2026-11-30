@@ -468,6 +468,11 @@ class OpenAIServer {
                 continue;
             }
 
+            if ( ! ServerSendGuard::allow( 'openai' ) ) {
+                $failed_message = sprintf( 'OpenAI pixel %s: not sent, the endpoint did not answer or the send time ran out', $pixel_Id );
+                continue;
+            }
+
             $request = $this->buildRequest( $pixel_Id, $event, $validate_only );
 
             PYS()->getLog()->debug(
@@ -478,7 +483,7 @@ class OpenAIServer {
             $response = wp_remote_post( $request['url'], array(
                 'headers'     => $request['headers'],
                 'body'        => $request['body'],
-                'timeout'     => pys_server_request_timeout(),
+                'timeout'     => ServerSendGuard::timeout( pys_server_request_timeout() ),
                 'redirection' => 0,
                 'blocking'    => true,
             ) );
@@ -486,6 +491,7 @@ class OpenAIServer {
             if ( is_wp_error( $response ) ) {
 
                 PYS()->getLog()->error( 'Error send OpenAI server event: ' . $response->get_error_message() );
+                ServerSendGuard::failed( 'openai', $response->get_error_message() );
 
                 $failed_message = sprintf( 'OpenAI pixel %s: %s', $pixel_Id, $response->get_error_message() );
                 continue;
@@ -540,7 +546,7 @@ class OpenAIServer {
     public function catchAjaxEvent() {
         // Crawlers run our inline scripts; drop their events before any work.
         // wp_send_json_success() dies.
-        if ( PYS()->is_user_agent_bot() ) {
+        if ( PYS()->skip_server_events_for_bot() ) {
             wp_send_json_success();
         }
 

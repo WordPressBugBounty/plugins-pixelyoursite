@@ -108,6 +108,8 @@ class AjaxHookEventManager {
         // Generate ONE shared eventID for the entire add-to-cart action so that
         // all pixels receive the same ID for server-side deduplication.
         $sharedEventId = EventIdGenerator::guidv4();
+        // Crawlers keep the browser event (when the pixel is on for them), never the server copy.
+        $send_server = ! PYS()->skip_server_events_for_bot();
         foreach ( PYS()->getRegisteredPixels() as $pixel ) {
 
 			if ( !Consent()->mayFire( $pixel->getSlug() ) ) {
@@ -153,7 +155,7 @@ class AjaxHookEventManager {
             $eventData = EventsManager::filterEventParams($eventData,"woo",['event_id'=>$event->getId(),'pixel'=>$pixel->getSlug()]);
 
             $dataList[$pixel->getSlug()] = $eventData;
-            if(!PYS()->is_user_agent_bot()){
+            if ( $send_server ) {
                 if($pixel->getSlug() === "facebook" && Facebook()->isServerApiEnabled()) {
                     FacebookServer()->sendEventsNow([$event]);
                 }

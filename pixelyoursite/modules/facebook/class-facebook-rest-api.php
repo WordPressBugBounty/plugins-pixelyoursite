@@ -34,29 +34,7 @@ class Facebook_REST_API {
      * Handle Facebook event
      */
     public function handle_facebook_event( $request ) {
-        $event = $request->get_param( 'event' );
-        $data = $request->get_param( 'data' );
-        $ids = $request->get_param( 'ids' );
-        $eventID = $request->get_param( 'eventID' );
-        $woo_order = $request->get_param( 'woo_order' );
-        $edd_order = $request->get_param( 'edd_order' );
-        $referrer_url = $request->get_param( 'referrer_url' );
-        $event_source_url = $request->get_param( 'event_source_url' );
-
-        // Variant B fallback: when the browser did not send an explicit page
-        // URL, use this REST request's Referer header. For a fetch/sendBeacon
-        // fired from the visitor's page, Referer IS that page URL — which is
-        // what Meta expects for event_source_url (never the REST endpoint).
-        if ( empty( $event_source_url ) ) {
-            $referer = $request->get_header( 'referer' );
-            if ( ! empty( $referer ) ) {
-                $event_source_url = esc_url_raw( $referer );
-            }
-        }
-
-        $event_slug = sanitize_key( (string) $request->get_param( 'event_slug' ) );
-
-        if ( ! pys_server_event_has_consent( 'facebook', (string) $event ) ) {
+        if ( ! pys_server_event_has_consent( 'facebook', (string) $request->get_param( 'event' ) ) ) {
             return new \WP_REST_Response(
                 array(
                     'success' => false,
@@ -66,7 +44,7 @@ class Facebook_REST_API {
             );
         }
 
-        $singleEvent = $this->data_to_single_event( $event, $data, $eventID, $ids, $woo_order, $edd_order, $referrer_url, $event_source_url, $event_slug );
+        $singleEvent = $this->prepare_event( $request );
 
         // Authentication and the send both run inside the task: the user is needed
         // while the payload is built in sendEventsNow(), and it may run after the
@@ -75,8 +53,7 @@ class Facebook_REST_API {
             $authenticated = false;
             try {
                 $authenticated = $this->authenticateVisitor();
-                // Send event using existing Facebook server logic
-                FacebookServer()->sendEventsNow( array( $singleEvent ) );
+                $this->send_prepared( array( $singleEvent ) );
             } catch ( \Throwable $e ) {
                 PYS()->getLog()->error( 'Facebook REST event send failed', $e );
             } finally {
@@ -87,16 +64,90 @@ class Facebook_REST_API {
             }
         };
 
-        // Headers are already sent at shutdown, so _fbp/_fbc can only be set
-        // now; the send then finds them in the statics. The send path returns
-        // early for an event without an ID (mapEventToServerEvent), so it mints
-        // nothing for it and neither do we.
-        if ( $eventID ) {
-            $this->mintCookiesBeforeDeferral( $data, $woo_order, $edd_order );
-        }
+        $this->before_deferral( $request );
         pys_run_after_rest_response( $send );
 
         return new \WP_REST_Response( array( 'success' => true ), 200 );
+    }
+
+    /**
+     * Whether events for this platform are sent at all.
+     *
+     * @return bool
+     */
+    public function is_enabled() {
+        return Facebook()->enabled() && Facebook()->isServerApiEnabled();
+    }
+
+    /**
+     * The route's event, parsed and built; nothing is sent.
+     *
+     * @param \WP_REST_Request $request
+     * @return SingleEvent
+     */
+    public function prepare_event( $request ) {
+        $event = $request->get_param( 'event' );
+        $event_source_url = $request->get_param( 'event_source_url' );
+
+        if ( empty( $event_source_url ) ) {
+            $referer = $request->get_header( 'referer' );
+            if ( ! empty( $referer ) ) {
+                $event_source_url = esc_url_raw( $referer );
+            }
+        }
+
+        if ( 'hCR' === $event ) {
+            $event = 'CompleteRegistration';
+        }
+
+        return $this->data_to_single_event(
+            $event,
+            $request->get_param( 'data' ),
+            $request->get_param( 'eventID' ),
+            $request->get_param( 'ids' ),
+            $request->get_param( 'woo_order' ),
+            $request->get_param( 'edd_order' ),
+            $request->get_param( 'referrer_url' ),
+            $event_source_url,
+            sanitize_key( (string) $request->get_param( 'event_slug' ) )
+        );
+    }
+
+    /**
+     * There is no queue: events are sent after the response.
+     *
+     * @return bool
+     */
+    public function uses_queue() {
+        return false;
+    }
+
+    /**
+     * Headers are already sent at shutdown, so _fbp/_fbc can only be set now;
+     * the send then finds them in the statics. The send path returns early for
+     * an event without an ID (mapEventToServerEvent), so nothing is minted for it.
+     *
+     * @param \WP_REST_Request $request
+     * @return void
+     */
+    public function before_deferral( $request ) {
+        if ( $request->get_param( 'eventID' ) ) {
+            $this->mintCookiesBeforeDeferral(
+                $request->get_param( 'data' ),
+                $request->get_param( 'woo_order' ),
+                $request->get_param( 'edd_order' )
+            );
+        }
+    }
+
+    /**
+     * Send the prepared events.
+     *
+     * @param SingleEvent[] $events
+     * @return void
+     */
+    public function send_prepared( array $events ) {
+        FacebookServer()->sendEventsNow( $events );
     }
 
     /**
@@ -153,23 +204,7 @@ class Facebook_REST_API {
      */
     protected function authenticateVisitor() {
 
-        if ( get_current_user_id() > 0 ) {
-            return false; // already recognised; not ours to change or restore
-        }
-
-        if ( ! defined( 'LOGGED_IN_COOKIE' ) || empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) ) {
-            return false;
-        }
-
-        $user_id = wp_validate_auth_cookie( $_COOKIE[ LOGGED_IN_COOKIE ], 'logged_in' );
-
-        if ( ! $user_id ) {
-            return false;
-        }
-
-        wp_set_current_user( (int) $user_id );
-
-        return true;
+        return pys_rest_authenticate_visitor();
     }
 
     /**
@@ -198,22 +233,8 @@ class Facebook_REST_API {
         // Per-IP rate limiting: max requests per minute per namespace.
         // The limit is configured via the 'pys_check_permission_rate_limit'
         // option (Global Settings > Ajax options). Default is 60 (1 req/sec).
-        if ( $is_same_origin ) {
-            // Fixed one-minute window: the minute is part of the key, because
-            // set_transient() below restarts the TTL on every write, so a
-            // single key would never expire under steady traffic.
-            $ip     = PYS()->get_user_ip();
-            $window = (int) floor( time() / 60 );
-            $key    = 'pys_rl_' . md5( $ip . '_pys-facebook/v1_' . $window );
-            $count  = (int) get_transient( $key );
-
-            // Maximum allowed requests per minute, per IP, per pixel namespace.
-            $limit = max( 1, (int) PYS()->getOption( 'pys_check_permission_rate_limit' ) );
-
-            if ( $count >= $limit ) {
-                return new \WP_Error( 'rate_limited', 'Too many requests', [ 'status' => 429 ] );
-            }
-            set_transient( $key, $count + 1, 60 );
+        if ( $is_same_origin && pys_rest_rate_limited( $request, 'pys-facebook/v1' ) ) {
+            return new \WP_Error( 'rate_limited', 'Too many requests', array( 'status' => 429 ) );
         }
 
         /**
@@ -236,7 +257,7 @@ class Facebook_REST_API {
     /**
      * Get event arguments for REST API
      */
-    private function get_event_args() {
+    public function get_event_args() {
         return array(
             'event'      => array(
                 'required'          => true,

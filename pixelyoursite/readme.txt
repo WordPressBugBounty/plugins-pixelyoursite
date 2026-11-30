@@ -4,7 +4,7 @@ Tags: Meta Pixel, Meta Conversion API, Google Analytics 4, Google Tag Manager, O
 Requires at least: 3.0.1
 Requires PHP: 5.4
 Tested up to: 7.1
-Stable tag: 11.4.7
+Stable tag: 11.4.7.1
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -324,6 +324,20 @@ NO, absolutely not! We don't track any type of data about your website. We simpl
 
 
 == Changelog ==
+
+= PixelYourSite 11.4.7.1 =
+
+30 October 20226
+
+* New: WooCommerce order box shows a Profit section (Meta net_revenue) with a setup guide.
+
+* Improvement: Server-side events from the browser arrive in one batched request (pys/v1/events). Up to 50 events or 64 KB per request, each checked on its own. Browsers fall back to the old Meta and OpenAI routes only on 401, 403, 404 or 405.
+
+* Improvement: Server events are sent after the visitor already has the response, so pages and checkout do not wait for Meta or OpenAI.
+
+* Fix: A Meta or OpenAI endpoint that does not answer no longer holds a PHP worker for minutes. One request now spends at most 15 seconds on sends. A platform that did not answer is left alone for 60 seconds, and the skipped events are counted in one log line. Eight events against a hung endpoint used to take about 80 seconds.
+
+* Fix: A PHP error or a cURL transport failure while sending to Meta is now logged with its cause.
 
 = PixelYourSite 11.4.7 =
 

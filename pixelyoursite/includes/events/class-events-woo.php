@@ -231,6 +231,8 @@ class EventsWoo extends EventsFactory {
                  */
                 if ( isWooCommerceVersionGte('3.0.0') ) {
                     // WooCommerce >= 3.0
+                    // The profit settings of the day, once: for the order box.
+                    PurchaseReportRecord::addSetup( $order );
                     $order->update_meta_data("_pys_purchase_event_fired",true);
                     $order->save();
                 } else {

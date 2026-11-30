@@ -2460,3 +2460,70 @@ jQuery(document).ready(function($) {
         detectCookieDomain();
     }
 })();
+
+/**
+ * Links that point at one switch (for example from the purchase report on an
+ * order page): open the cards around it and scroll it into view. A switch
+ * input is hidden behind its styled label and its card or pixel row may be
+ * collapsed, so the browser cannot scroll to it on its own.
+ */
+(function () {
+    function showTarget() {
+        var id = window.location.hash ? window.location.hash.slice(1) : '';
+        if (!/^pys_[A-Za-z0-9_]+$/.test(id)) {
+            return;
+        }
+        var el = document.getElementById(id);
+        if (!el || !el.closest('#pys')) {
+            return;
+        }
+        // After the page's own scripts have set their collapsed states.
+        window.setTimeout(function () {
+            var wait = 0;
+            var node = el.parentElement;
+            while (node && node.id !== 'pys') {
+                var hidden = window.getComputedStyle(node).display === 'none';
+                if (hidden && node.classList.contains('card-body')) {
+                    node.style.display = 'block';
+                    var header = node.parentElement ? node.parentElement.querySelector(':scope > .card-header, :scope > .card-video-header') : null;
+                    if (header) {
+                        header.classList.add('header-opened');
+                    }
+                } else if (hidden && node.classList.contains('pixel-data-wrap')) {
+                    node.style.display = 'block';
+                    var plate = node.closest('.pys-collapsed');
+                    if (plate) {
+                        plate.classList.remove('pys-collapsed');
+                    }
+                } else if (node.classList.contains('settings_content_wrap')) {
+                    // A platform's settings panel: opened by the hidden checkbox before its heading row.
+                    var sibling = node.previousElementSibling;
+                    while (sibling && !sibling.classList.contains('general-settings-checkbox')) {
+                        sibling = sibling.previousElementSibling;
+                    }
+                    if (sibling && !sibling.checked) {
+                        sibling.checked = true;
+                        wait = 700; // the panel opens with a transition
+                    }
+                }
+                node = node.parentElement;
+            }
+            window.setTimeout(function () {
+                var target = el;
+                while (target && target.offsetParent === null && target.parentElement) {
+                    target = target.parentElement;
+                }
+                if (!target) {
+                    return;
+                }
+                var top = target.getBoundingClientRect().top + window.pageYOffset - 120;
+                window.scrollTo({ top: top < 0 ? 0 : top, behavior: 'smooth' });
+            }, wait);
+        }, 400);
+    }
+    if (document.readyState === 'complete') {
+        showTarget();
+    } else {
+        window.addEventListener('load', showTarget);
+    }
+})();

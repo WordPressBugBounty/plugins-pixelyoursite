@@ -4,7 +4,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly.
 }
 
-define( 'PYS_FREE_VERSION', '11.4.7' );
+define( 'PYS_FREE_VERSION', '11.4.7.1' );
 define( 'PYS_FREE_PINTEREST_MIN_VERSION', '6.2.7' );
 define( 'PYS_FREE_BING_MIN_VERSION', '4.2.0' );
 define( 'PYS_FREE_REDDIT_MIN_VERSION', '1.1.0' );
@@ -27,6 +27,7 @@ require_once PYS_FREE_PATH.'/includes/logger/class-pys-logger.php';
 require_once PYS_FREE_PATH.'/includes/class-event-id-generator.php';
 require_once PYS_FREE_PATH.'/includes/class-event-definitions.php';
 require_once PYS_FREE_PATH.'/includes/functions-common.php';
+require_once PYS_FREE_PATH.'/includes/class-server-send-guard.php';
 require_once PYS_FREE_PATH.'/includes/functions-buttons.php';
 require_once PYS_FREE_PATH.'/includes/functions-admin.php';
 require_once PYS_FREE_PATH.'/includes/events/class-event.php';
@@ -76,6 +77,7 @@ require_once PYS_FREE_PATH.'/modules/facebook/facebook.php';
 require_once PYS_FREE_PATH.'/modules/facebook/facebook-server.php';
 require_once PYS_FREE_PATH.'/modules/facebook/class-facebook-rest-api.php';
 require_once PYS_FREE_PATH.'/includes/class-rest-api-guard.php';
+require_once PYS_FREE_PATH.'/includes/class-events-endpoint.php';
 require_once PYS_FREE_PATH.'/modules/google_analytics/ga.php';
 require_once PYS_FREE_PATH.'/modules/google_tags/gatags.php';
 require_once PYS_FREE_PATH.'/modules/google_gtm/gtm.php';
@@ -86,6 +88,8 @@ require_once PYS_FREE_PATH.'/modules/head_footer/head_footer.php';
 require_once PYS_FREE_PATH.'/includes/enrich/class_enrich_order.php';
 require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-order-data.php';
 require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report.php';
+require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-record.php';
+require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-extras.php';
 require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-state.php';
 require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-cache.php';
 require_once PYS_FREE_PATH.'/includes/purchase-report/class-purchase-report-summary.php';
@@ -134,6 +138,8 @@ add_action( 'init', function() {
     \PixelYourSite\OpenAI_REST_API();
     // Central REST API guard (Facebook + add-on endpoints) via rest_pre_dispatch.
     \PixelYourSite\RestAPIGuard::instance();
+    // One route for the server copies of many browser events (pys/v1/events).
+    \PixelYourSite\EventsEndpoint::instance();
 }, 9 );
 
 // MCP subsystem — composer PSR-4 autoloaded from includes/mcp/.

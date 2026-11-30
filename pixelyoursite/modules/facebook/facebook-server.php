@@ -205,6 +205,9 @@ class FacebookServer {
      */
 
     function trackRemoveFromCartEvent ($cart_item_key,$cart) {
+        if ( PYS()->skip_server_events_for_bot() ) {
+            return;
+        }
         $eventId = 'woo_remove_from_cart';
         PYS()->getLog()->debug('trackRemoveFromCartEvent');
 
@@ -240,7 +243,7 @@ class FacebookServer {
     function catchAjaxEvent() {
         // Crawlers run our inline scripts; drop their events before any work
         // or logging. wp_send_json_success() dies.
-        if ( PYS()->is_user_agent_bot() ) {
+        if ( PYS()->skip_server_events_for_bot() ) {
             wp_send_json_success();
         }
 
@@ -331,6 +334,10 @@ class FacebookServer {
 
             if(empty($this->access_token[$pixel_Id])) continue;
 
+            if ( ! ServerSendGuard::allow( 'facebook' ) ) {
+                continue;
+            }
+
             $event->setEventId($event->getEventId());
 
             $api = Api::init(null, null, $this->access_token[$pixel_Id],false);
@@ -339,8 +346,8 @@ class FacebookServer {
                 // CURLOPT_TIMEOUT was never set here, so the total transfer time
                 // was unbounded; and the offsetExists() guard meant even the
                 // connect timeout was skipped unless the SDK had pre-seeded it.
-                $opts->offsetSet(CURLOPT_CONNECTTIMEOUT, pys_server_connect_timeout());
-                $opts->offsetSet(CURLOPT_TIMEOUT, pys_server_request_timeout());
+                $opts->offsetSet(CURLOPT_CONNECTTIMEOUT, ServerSendGuard::timeout(pys_server_connect_timeout()));
+                $opts->offsetSet(CURLOPT_TIMEOUT, ServerSendGuard::timeout(pys_server_request_timeout()));
 
                 // Certificate checks stay on. The filter is an opt-in for a
                 // host with a broken CA bundle, and says so in the log.
@@ -376,6 +383,10 @@ class FacebookServer {
                     PYS()->getLog()->error('Error send FB server event '.$e->getErrorUserMessage(),$e->getResponse());
                 } else {
                     PYS()->getLog()->error('Error send FB server event',$e);
+                    // The SDK's curl adapter reports a transport failure with the curl errno.
+                    if ( (int) $e->getCode() > 0 ) {
+                        ServerSendGuard::failed( 'facebook', 'cURL error ' . (int) $e->getCode() . ': ' . $e->getMessage() );
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
  *
  * @var string   $type         'woo' or 'edd'
  * @var array    $report       PurchaseReport::forOrder() value
+ * @var array    $extras       PurchaseReportExtras::forOrder() value
  * @var array    $visit        PurchaseReportOrderData::visit() value
  * @var array    $identifiers  PurchaseReportOrderData::identifiers() value
  * @var string[] $ad_click     Ad platforms the visit came from
@@ -78,6 +79,12 @@ foreach ( $id_values as $id_value ) {
 			</table>
 		</div>
 	</details>
+
+	<?php
+	if ( ! empty( $extras['profit'] ) ) {
+		PurchaseReportAdmin::view( 'order-box-profit', array( 'profit' => $extras['profit'] ) );
+	}
+	?>
 
 	<details class="pys-pr-section">
 		<summary><?php esc_html_e( 'Visit data', 'pys' ); ?></summary>

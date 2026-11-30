@@ -311,12 +311,15 @@ include "html-popovers.php";
                         <?php PYS()->render_switcher_input('block_robot_enabled', false); ?>
                         <h4 class="switcher-label secondary_heading"><?php _e('Disable the plugin for known web crawlers', 'pys');?></h4>
                     </div>
+                    <p class="text-gray mt-4">
+                        <?php _e('Server-side events (Conversions API and other API connections) are never sent for known web crawlers. Turn this on to also hide the pixels and browser events from them.', 'pys');?>
+                    </p>
                 </div>
                 <div>
                     <h4 class="primary_heading mb-4"><?php _e('Exclude these robots from blocking', 'pys');?></h4>
                     <?php PYS()->render_tags_select_input('exclude_blocked_robots',false); ?>
                     <p class="text-gray mt-4">
-                        <?php _e('You can exclude robots by their user-agent. You can use either the full name or part of it.', 'pys');?>
+                        <?php _e('You can exclude robots by their user-agent. You can use either the full name or part of it. Excluded robots are tracked like regular visitors, including server-side events.', 'pys');?>
                     </p>
                 </div>
                 <div>

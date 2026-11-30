@@ -88,6 +88,8 @@ final class PYS extends Settings implements Plugin {
 
 	    // Priority 9 used to keep things same as on PRO version
         add_action( 'wp', array( $this, 'controllSessionStart'), 10);
+        // Callers that still pass is_user_agent_bot() (add-ons) skip crawlers too.
+        add_filter( 'pys_rest_skip_bot_events', array( $this, 'skipServerEventsForCrawler' ), 5 );
         // set_pbid() is NOT hooked separately: it reads plugin options, so it must
         // run after init() has called locateOptions(). It is called from init().
         add_action( 'init', array( $this, 'init' ), 9 );
@@ -405,6 +407,9 @@ final class PYS extends Settings implements Plugin {
         if (session_status() !== PHP_SESSION_ACTIVE) return;
 
         $this->populateSessionVisitData();
+
+        // Our session, our writes are done
+        session_write_close();
     }
 
     /**
@@ -552,6 +557,10 @@ final class PYS extends Settings implements Plugin {
     public function get_pbid_ajax(){
         if ( ! defined('DOING_AJAX') || ! DOING_AJAX ) {
             return;
+        }
+
+        if ( $this->skip_server_events_for_bot() ) {
+            wp_send_json_error( array( 'reason' => 'bot' ) );
         }
 
         if ( ! EventsManager::isTrackExternalId() ) {
@@ -1135,35 +1144,86 @@ final class PYS extends Settings implements Plugin {
         return $filtered;
     }
 
+    /**
+     * Crawler check that follows "Disable the plugin for known web crawlers".
+     * Gates the pixel output, sessions and the browser side.
+     *
+     * @return bool
+     */
     function is_user_agent_bot(){
         if (!PYS()->getOption('block_robot_enabled')) {
             return false;
         }
-        if (!empty($_SERVER['HTTP_USER_AGENT'])) {
+        return $this->is_crawler_user_agent();
+    }
 
-            $userAgent = strtolower($_SERVER['HTTP_USER_AGENT']);
-            $excludedRobots = PYS()->getOption('exclude_blocked_robots');
-            $excludedRobots = array_filter($excludedRobots, function($robot) {
-                return trim($robot) !== '';
-            });
-            if (!empty($excludedRobots)) {
-                foreach ($excludedRobots as $robot) {
-                    if (stripos($userAgent, strtolower($robot)) !== false) {
-                        return false;
-                    }
+    /**
+     * Crawler check by user agent, regardless of block_robot_enabled.
+     * Agents from "exclude_blocked_robots" are not crawlers here.
+     *
+     * @return bool
+     */
+    public function is_crawler_user_agent() {
+        static $cache = array();
+
+        $userAgent = ! empty( $_SERVER['HTTP_USER_AGENT'] ) ? strtolower( (string) $_SERVER['HTTP_USER_AGENT'] ) : '';
+        if ( isset( $cache[ $userAgent ] ) ) {
+            return $cache[ $userAgent ];
+        }
+
+        $result = false;
+        $excluded = false;
+        if ( $userAgent !== '' ) {
+            $excludedRobots = (array) PYS()->getOption( 'exclude_blocked_robots' );
+            foreach ( $excludedRobots as $robot ) {
+                if ( is_scalar( $robot ) && trim( (string) $robot ) !== '' && stripos( $userAgent, strtolower( trim( (string) $robot ) ) ) !== false ) {
+                    $excluded = true;
+                    break;
                 }
             }
 
-            $options = $this->get_bot_user_agents();
-
-            foreach($options as $row) {
-                if (stripos($userAgent, strtolower($row)) !== false) {
-                    return true;
+            if ( ! $excluded ) {
+                foreach ( $this->get_bot_user_agents() as $row ) {
+                    if ( stripos( $userAgent, strtolower( $row ) ) !== false ) {
+                        $result = true;
+                        break;
+                    }
                 }
             }
         }
 
-        return $this->crawlerDetect->isCrawler();
+        if ( ! $result && ! $excluded ) {
+            $result = $this->crawlerDetect->isCrawler();
+        }
+
+        $cache[ $userAgent ] = $result;
+        return $result;
+    }
+
+    /**
+     * @param bool $skip
+     * @return bool
+     */
+    public function skipServerEventsForCrawler( $skip ) {
+        return $skip || $this->is_crawler_user_agent();
+    }
+
+    /**
+     * Whether server-side events must be skipped for this request's visitor.
+     * Crawlers never get server events, whatever block_robot_enabled says.
+     *
+     * @param \WP_REST_Request|null $request REST request, when there is one.
+     * @return bool
+     */
+    public function skip_server_events_for_bot( $request = null ) {
+        /**
+         * Filters whether server events are skipped for a crawler.
+         * Return PYS()->is_user_agent_bot() to tie it to the setting again.
+         *
+         * @param bool                  $skip    True for a crawler user agent.
+         * @param \WP_REST_Request|null $request REST request or null.
+         */
+        return (bool) apply_filters( 'pys_rest_skip_bot_events', $this->is_crawler_user_agent(), $request );
     }
 
     public function ajaxGetGdprFiltersValues() {

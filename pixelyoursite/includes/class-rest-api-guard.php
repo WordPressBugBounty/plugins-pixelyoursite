@@ -117,9 +117,25 @@ if ( ! class_exists( 'PixelYourSite\\RestAPIGuard' ) ) {
             // admin-ajax fallback. Runs before the rate-limit transient in
             // check_permission() and logs nothing, as a log line per hit would
             // grow the log on its own.
-            if ( apply_filters( 'pys_rest_skip_bot_events', PYS()->is_user_agent_bot(), $request ) ) {
+            if ( PYS()->skip_server_events_for_bot( $request ) ) {
                 return new \WP_REST_Response( array( 'success' => true ), 200 );
             }
+
+            $verdict = $this->validate( $request );
+
+            return is_wp_error( $verdict ) ? $verdict : $result;
+        }
+
+        /**
+         * The checks of guard() on one event request: slug, order, value.
+         * Also run by the batch endpoint (EventsEndpoint) on each event, built as a
+         * request to the platform route. May rewrite the request's `data`.
+         *
+         * @param \WP_REST_Request $request
+         * @return true|\WP_Error
+         */
+        public function validate( $request ) {
+            $result = true;
 
             // Master switch for site owners / edge setups.
             if ( ! apply_filters( 'pys_rest_purchase_guard_enabled', true ) ) {
