@@ -2942,11 +2942,13 @@
                  */
                 if (options.gdpr.cookie_notice_integration_enabled) {
 
-                    $(document).onFirst('click', '.cn-set-cookie', function () {
+                    // Cookie Notice stops the button click from bubbling, so listen to its own
+                    // event: it follows every answer (buttons, close icon, scroll, outside click).
+                    document.addEventListener('setCookieNotice', function (e) {
 
                         let consent = {};
 
-                        if ($(this).data('cookie-set') === 'accept') {
+                        if (e.detail && e.detail.value === 'true') {
                             Facebook.loadPixel();
                             Analytics.loadPixel();
                             Pinterest.loadPixel();

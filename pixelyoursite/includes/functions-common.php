@@ -201,7 +201,7 @@ function pys_run_after_rest_response( $task ) {
  */
 function pys_server_request_timeout() {
     $background = pys_is_background_request();
-    $timeout    = $background ? 20 : 10;
+    $timeout    = $background ? 20 : 5;
 
     $timeout = (int) apply_filters( 'pys_server_request_timeout', $timeout, $background, pys_server_request_context() );
 
@@ -219,7 +219,7 @@ function pys_server_request_timeout() {
  */
 function pys_server_connect_timeout() {
     $background = pys_is_background_request();
-    $timeout    = $background ? 10 : 5;
+    $timeout    = $background ? 10 : 3;
 
     $timeout = (int) apply_filters( 'pys_server_connect_timeout', $timeout, $background, pys_server_request_context() );
 
@@ -736,15 +736,15 @@ function pys_cog_clean_cost( $raw ) {
 }
 
 /**
- * Cleaned cost as a float, with ',' read as the decimal point ('12,5' → 12.5). The add-on only
- * does the ',' → '.' swap on its own cleaned string; we do it before the float cast on purpose.
+ * Cleaned cost as a float, with ',' read as the decimal point ('12,5' → 12.5), as the PYS COG add-on
+ * reads it: '0' is a found cost of 0, a value that is no number after cleaning is no cost.
  *
  * @param mixed $raw
  * @return float|null null = no cost stored.
  */
 function pys_cog_normalize_cost( $raw ) {
-    $clean = pys_cog_clean_cost( $raw );
-    return $clean === '' ? null : (float) str_replace( ',', '.', $clean );
+    $clean = str_replace( ',', '.', pys_cog_clean_cost( $raw ) );
+    return is_numeric( $clean ) ? (float) $clean : null;
 }
 
 /**
@@ -758,41 +758,65 @@ function pys_cog_normalize_cost_type( $raw ) {
 }
 
 /**
- * Category level of the PYS COG cascade for the resolver: highest value among the product's
- * categories. Exactly like the add-on, a category counts when its cleaned string is truthy
- * (PHP truthiness, before ',' → '.'): '' and '0' are not found, '0.0' / '0,00' / '00' are a
- * found 0. On a tie the 'percent' category wins (the add-on sorts [val, type] pairs).
- * Separate from get_product_cog_by_cat(), which skips non-numeric values such as '12,5' and
- * must keep behaving as it does for existing callers.
+ * Category level of the PYS COG cascade, the add-on's rule: a variation has no categories and uses
+ * its parent's; with several categories the one whose cost is the most money for one unit wins
+ * (a percent category counts on $unit_price), the first of them on a tie. '0' is a found cost of 0.
  *
- * @param int $product_id Id of the product line itself (not its parent), as the add-on does.
+ * @param int        $product_id Product or variation id.
+ * @param float|null $unit_price Unit price a percent category is compared on; the current price when null.
  * @return array{val: float, type: string}|null
  */
-function pys_cog_resolve_category_cost( $product_id ) {
-    $term_list = wp_get_post_terms( $product_id, 'product_cat', [ 'fields' => 'ids' ] );
+function pys_cog_resolve_category_cost( $product_id, $unit_price = null ) {
+    $product   = wc_get_product( $product_id );
+    $parent_id = $product ? (int) $product->get_parent_id() : 0;
+    $term_list = wp_get_post_terms( $parent_id ?: $product_id, 'product_cat', [ 'fields' => 'ids' ] );
     if ( empty( $term_list ) || is_wp_error( $term_list ) ) {
         return null;
     }
+    if ( $unit_price === null ) {
+        $unit_price = pys_cog_unit_price( $product );
+    }
 
-    $best = null;
+    $best        = null;
+    $best_amount = 0.0;
     foreach ( $term_list as $term_id ) {
-        $clean = pys_cog_clean_cost( get_term_meta( $term_id, '_pixel_cost_of_goods_cost_val', true ) );
-        if ( ! $clean ) {
+        $val = pys_cog_normalize_cost( get_term_meta( $term_id, '_pixel_cost_of_goods_cost_val', true ) );
+        if ( $val === null ) {
             continue;
         }
-        $val  = (float) str_replace( ',', '.', $clean );
-        $type = pys_cog_normalize_cost_type( get_term_meta( $term_id, '_pixel_cost_of_goods_cost_type', true ) );
-        if ( $best === null || $val > $best['val'] || ( $val === $best['val'] && $type === 'percent' ) ) {
-            $best = [ 'val' => $val, 'type' => $type ];
+        $cost   = [ 'val' => $val, 'type' => pys_cog_normalize_cost_type( get_term_meta( $term_id, '_pixel_cost_of_goods_cost_type', true ) ) ];
+        $amount = pys_cog_cost_amount( $cost, 1, (float) $unit_price );
+        if ( $best === null || $amount > $best_amount ) {
+            $best        = $cost;
+            $best_amount = $amount;
         }
     }
     return $best;
 }
 
 /**
+ * Current price of one unit with or without tax as the PYS COG add-on counts profit: what a percent
+ * category cost is compared on when no line price is known.
+ *
+ * @param \WC_Product|false $product
+ * @return float
+ */
+function pys_cog_unit_price( $product ) {
+    if ( ! $product ) {
+        return 0.0;
+    }
+    $price = ( wc_tax_enabled() && pys_cog_line_includes_tax( 'pixel_cog' ) )
+        ? wc_get_price_including_tax( $product )
+        : wc_get_price_excluding_tax( $product );
+    return (float) $price;
+}
+
+/**
  * Resolve the cost of one product for the selected COG source (pys_cog_get_source()).
  *
- * - 'pixel_cog': PYS cascade product → parent (variation) → category → global.
+ * - 'pixel_cog': PYS cascade product → parent (variation) → category → global, the PYS COG add-on's
+ *   rules: the type comes from the level the value comes from, a variation uses its parent's
+ *   categories, several categories → the most money (pys_cog_resolve_category_cost()).
  * - 'wc_cog':    WooCommerce native COGS (only when ready).
  * - 'auto':      PYS product → PYS parent → PYS category → WooCommerce → PYS global.
  * PYS levels need the PYS COG add-on active; the WC level needs pys_cog_wc_is_ready().
@@ -800,10 +824,13 @@ function pys_cog_resolve_category_cost( $product_id ) {
  * on variations.
  *
  * @param \WC_Product $product
+ * @param float|null  $unit_price Unit price of the line (tax per the add-on's rule): what a percent
+ *                                category is compared on; the current price when null.
+ * @param string|null $source     Source to resolve for; the selected one when null.
  * @return array{source: string, level: string, type: string, val: float}|null null = no cost.
  */
-function pys_cog_resolve_product_cost( $product ) {
-    $source  = pys_cog_get_source();
+function pys_cog_resolve_product_cost( $product, $unit_price = null, $source = null ) {
+    $source  = $source === null ? pys_cog_get_source() : $source;
     $use_pys = $source !== 'wc_cog' && isPixelCogActive();
     $use_wc  = $source !== 'pixel_cog' && pys_cog_wc_is_ready();
     $is_var  = $product->is_type( 'variation' );
@@ -815,15 +842,16 @@ function pys_cog_resolve_product_cost( $product ) {
         if ( $val !== null ) {
             return [ 'source' => 'pixel_cog', 'level' => 'product', 'type' => pys_cog_normalize_cost_type( get_post_meta( $id, '_pixel_cost_of_goods_cost_type', true ) ), 'val' => $val ];
         }
-        // Level 2: parent of a variation; the type is read from the variation's own id - mirrors the add-on on purpose
+        // Level 2: parent of a variation, value and type
         if ( $is_var ) {
-            $val = pys_cog_normalize_cost( get_post_meta( $product->get_parent_id(), '_pixel_cost_of_goods_cost_val', true ) );
+            $parent_id = $product->get_parent_id();
+            $val       = pys_cog_normalize_cost( get_post_meta( $parent_id, '_pixel_cost_of_goods_cost_val', true ) );
             if ( $val !== null ) {
-                return [ 'source' => 'pixel_cog', 'level' => 'parent', 'type' => pys_cog_normalize_cost_type( get_post_meta( $id, '_pixel_cost_of_goods_cost_type', true ) ), 'val' => $val ];
+                return [ 'source' => 'pixel_cog', 'level' => 'parent', 'type' => pys_cog_normalize_cost_type( get_post_meta( $parent_id, '_pixel_cost_of_goods_cost_type', true ) ), 'val' => $val ];
             }
         }
-        // Level 3: category, looked up by the line's own product id (a variation has no terms, so it skips this level) - mirrors the PYS COG add-on on purpose
-        $cat = pys_cog_resolve_category_cost( $id );
+        // Level 3: category (a variation uses its parent's)
+        $cat = pys_cog_resolve_category_cost( $id, $unit_price );
         if ( $cat !== null ) {
             return [ 'source' => 'pixel_cog', 'level' => 'category', 'type' => $cat['type'], 'val' => $cat['val'] ];
         }
@@ -891,14 +919,81 @@ function pys_cog_cost_amount( $cost, $quantity, $percent_base ) {
 }
 
 /**
- * Calculate profit (price − COG) for a single product line.
- * Works for the 'pixel_cog', 'wc_cog' and 'auto' sources.
+ * Revenue and cost of one product line (order, refund or cart line), for every source, the way the
+ * PYS COG add-on counts an order line: revenue = what the customer pays for the line after coupons
+ * [+ its tax], a percent cost is a share of the line subtotal before coupons [+ its tax]; tax follows
+ * the rule of the source the cost comes from (pys_cog_line_includes_tax()).
  *
- * For 'pixel_cog': delegates to pys_woo_get_cog_product_value() (PYS COG cascade).
- * For 'wc_cog' and 'auto': the cost comes from pys_cog_resolve_product_cost(); amount is the
- * tax-adjusted price × qty (rule of the line's own source), cost is fixed × qty or a percent
- * of that amount.
+ * @param \WC_Product $product
+ * @param float|int   $quantity
+ * @param float       $total        Line total after coupons, without tax.
+ * @param float       $total_tax
+ * @param float|null  $subtotal     Line subtotal before coupons, without tax; null = unknown (current price is used).
+ * @param float       $subtotal_tax
+ * @return array{revenue: float, cost: float, source: string}|null null = the line has no cost.
+ */
+function pys_cog_get_line_amounts( $product, $quantity, $total, $total_tax, $subtotal, $subtotal_tax ) {
+    $unit = pys_woo_line_unit_price( $subtotal, $subtotal_tax, $quantity, pys_cog_line_includes_tax( 'pixel_cog' ) );
+    $cost = pys_cog_resolve_product_cost( $product, $unit === false ? null : $unit );
+    if ( $cost === null ) {
+        return null;
+    }
+    $include_tax = pys_cog_line_includes_tax( $cost['source'] );
+    $base        = 0.0;
+    if ( $cost['type'] === 'percent' ) {
+        $price = pys_woo_line_unit_price( $subtotal, $subtotal_tax, $quantity, $include_tax );
+        if ( $price === false ) {
+            $price_args = [ 'qty' => 1, 'price' => $product->get_price() ];
+            $price      = $include_tax
+                ? wc_get_price_including_tax( $product, $price_args )
+                : wc_get_price_excluding_tax( $product, $price_args );
+        }
+        $base = (float) $price * (float) $quantity;
+    }
+    return [
+        'revenue' => (float) $total + ( $include_tax ? (float) $total_tax : 0.0 ),
+        'cost'    => pys_cog_cost_amount( $cost, $quantity, $base ),
+        'source'  => $cost['source'],
+    ];
+}
+
+/**
+ * Profit of product lines for an event value: Σ (revenue − cost) of the lines that have a cost.
+ * A line without a cost brings neither revenue nor cost, like the PYS COG add-on (all sources).
  *
+ * @param array[] $products Lines with product_id, quantity, total, total_tax, subtotal, subtotal_tax.
+ * @return array{profit: float, cost: float}
+ */
+function pys_cog_get_lines_profit( $products ) {
+    $profit = 0.0;
+    $cost   = 0.0;
+    foreach ( (array) $products as $line ) {
+        $product = isset( $line['product_id'] ) ? wc_get_product( $line['product_id'] ) : false;
+        if ( ! $product ) {
+            continue;
+        }
+        $amounts = pys_cog_get_line_amounts(
+            $product,
+            $line['quantity'],
+            $line['total'] ?? 0,
+            $line['total_tax'] ?? 0,
+            $line['subtotal'] ?? null,
+            $line['subtotal_tax'] ?? 0
+        );
+        if ( $amounts === null ) {
+            continue;
+        }
+        $profit += $amounts['revenue'] - $amounts['cost'];
+        $cost   += $amounts['cost'];
+    }
+    return [ 'profit' => $profit, 'cost' => $cost ];
+}
+
+/**
+ * Calculate profit (price − COG) for a single product line, for every source.
+ *
+ * The cost comes from pys_cog_resolve_product_cost(); the amount is the price × qty with or without
+ * tax by the rule of the source the cost comes from, a percent cost is a share of that amount.
  * Without any cost the profit is the amount itself (cost 0), so callers never get an empty value.
  * Returns '' only when the selected source is not available.
  *
@@ -911,29 +1006,46 @@ function pys_cog_get_product_profit( $product, $quantity, $price ) {
     if ( ! pys_cog_source_is_available() ) {
         return '';
     }
+    return pys_cog_calculate_product_profit( $product, $quantity, $price );
+}
 
-    // pixel_cog: delegate to existing PYS COG cascade function
-    if ( pys_cog_get_source() === 'pixel_cog' ) {
-        return pys_woo_get_cog_product_value( $product, $quantity, $price );
-    }
-
-    $cost       = pys_cog_resolve_product_cost( $product );
+/**
+ * Profit of a product line for a source (the selected one when null). See pys_cog_get_product_profit().
+ *
+ * @param \WC_Product  $product
+ * @param int          $quantity
+ * @param float|string $price
+ * @param string|null  $source
+ * @return string
+ */
+function pys_cog_calculate_product_profit( $product, $quantity, $price, $source = null ) {
     $price_args = [ 'qty' => $quantity, 'price' => $price ];
+    $amount_for = function ( $include_tax ) use ( $product, $price_args ) {
+        return $include_tax
+            ? (float) wc_get_price_including_tax( $product, $price_args )
+            : (float) wc_get_price_excluding_tax( $product, $price_args );
+    };
+
+    $unit = (float) $quantity > 0 ? $amount_for( pys_cog_line_includes_tax( 'pixel_cog' ) ) / (float) $quantity : null;
+    $cost = pys_cog_resolve_product_cost( $product, $unit, $source );
     if ( $cost === null ) {
-        // no cost found: the value is the amount itself, like pys_woo_get_cog_product_value()
-        if ( pys_cog_line_includes_tax( pys_cog_default_tax_source() ) ) {
-            $amount = (float) wc_get_price_including_tax( $product, $price_args );
-        } else {
-            $amount = (float) wc_get_price_excluding_tax( $product, $price_args );
-        }
-        return formatPriceTrimZeros( $amount );
+        // no cost found: the value is the amount itself
+        $tax_source = $source === 'pixel_cog' ? 'pixel_cog' : pys_cog_default_tax_source();
+        return formatPriceTrimZeros( $amount_for( pys_cog_line_includes_tax( $tax_source ) ) );
     }
-    if ( pys_cog_line_includes_tax( $cost['source'] ) ) {
-        $amount = (float) wc_get_price_including_tax( $product, $price_args );
-    } else {
-        $amount = (float) wc_get_price_excluding_tax( $product, $price_args );
-    }
+    $amount = $amount_for( pys_cog_line_includes_tax( $cost['source'] ) );
     return formatPriceTrimZeros( $amount - pys_cog_cost_amount( $cost, $quantity, $amount ) );
+}
+
+/**
+ * Event value from a profit: a loss is sent as 0. The order profit the PYS COG add-on stores stays
+ * the real number.
+ *
+ * @param float|string $profit
+ * @return float
+ */
+function pys_cog_event_value( $profit ) {
+    return max( 0.0, (float) $profit );
 }
 
 /**
@@ -960,8 +1072,9 @@ function pys_cog_get_order_lines( $order ) {
             continue;
         }
         $product  = $item->get_product();
-        $cost     = $product ? pys_cog_resolve_product_cost( $product ) : null;
         $quantity = $item->get_quantity();
+        $unit     = pys_woo_line_unit_price( $item->get_subtotal(), $item->get_subtotal_tax(), $quantity, pys_cog_line_includes_tax( 'pixel_cog' ) );
+        $cost     = $product ? pys_cog_resolve_product_cost( $product, $unit === false ? null : $unit ) : null;
         $line     = [
             'product'      => $product ? $product : null,
             'product_id'   => (int) $item->get_product_id(),
@@ -1054,213 +1167,79 @@ function pys_cog_get_order_profit( $order ) {
 }
 
 /**
- * Resolve Cost of Goods for a single product with 4-level cascade fallback:
- *   1. Product meta  →  2. Parent variation meta  →  3. Category meta  →  4. Global option
+ * Cost of Goods of a product by the PYS COG add-on cascade (product → parent → category → global),
+ * whatever source is selected. Kept for external callers: pys_cog_resolve_product_cost() is the resolver.
  *
  * @param \WC_Product $product
- * @return array{type: string, val: string}
+ * @return array{type: string, val: string} val '' = no cost.
  */
 function getAvailableProductCog( $product ) {
-    $product_id   = $product->get_id();
-    $cost_type    = get_post_meta( $product_id, '_pixel_cost_of_goods_cost_type', true );
-    $product_cost = get_post_meta( $product_id, '_pixel_cost_of_goods_cost_val', true );
-
-    // Level 2: parent variation
-    if ( ! $product_cost && $product->is_type( 'variation' ) ) {
-        $parent_id    = $product->get_parent_id();
-        $cost_type    = get_post_meta( $parent_id, '_pixel_cost_of_goods_cost_type', true );
-        $product_cost = get_post_meta( $parent_id, '_pixel_cost_of_goods_cost_val', true );
+    $cost = pys_cog_resolve_product_cost( $product, null, 'pixel_cog' );
+    if ( $cost === null ) {
+        return [ 'type' => '', 'val' => '' ];
     }
-
-    if ( $product_cost ) {
-        return [ 'type' => $cost_type, 'val' => $product_cost ];
-    }
-
-    // Level 3: category — single query via get_product_cog_by_cat()
-    $cat_cog = get_product_cog_by_cat( $product_id );
-    if ( $cat_cog['val'] ) {
-        return [ 'type' => $cat_cog['type'], 'val' => $cat_cog['val'] ];
-    }
-
-    // Level 4: global option
-    return [
-        'type' => get_option( '_pixel_cost_of_goods_cost_type' ),
-        'val'  => get_option( '_pixel_cost_of_goods_cost_val' ),
-    ];
+    return [ 'type' => $cost['type'], 'val' => (string) $cost['val'] ];
 }
 
 
+/**
+ * Profit of the product lines of an order for an event value, every source:
+ * pys_cog_get_lines_profit() over the lines Pro prices for its Purchase (pys_cog_get_order_products_args()),
+ * so the values cannot differ by cents. A line without a cost brings neither revenue nor cost.
+ *
+ * @param \WC_Order $order
+ * @return float
+ */
 function getAvailableProductCogOrder( $order ) {
-    // ── 'wc_cog' and 'auto': every line through the resolver and its own tax rule ──
-    // A line without a cost stays in the total with a zero cost: this is the event value.
-    if ( pys_cog_get_source() !== 'pixel_cog' && pys_cog_source_is_available() ) {
-        $default_source = pys_cog_default_tax_source();
-        $order_total    = 0.0;
-        $cost           = 0.0;
-        foreach ( $order->get_items() as $item ) {
-            if ( ! ( $item instanceof \WC_Order_Item_Product ) ) {
-                continue;
-            }
-            $productObject = wc_get_product( $item->get_variation_id() ? $item->get_variation_id() : $item->get_product_id() );
-            if ( ! $productObject ) {
-                continue;
-            }
-            $line_cost    = pys_cog_resolve_product_cost( $productObject );
-            $include_tax  = pys_cog_line_includes_tax( $line_cost !== null ? $line_cost['source'] : $default_source );
-            // pys_round() like Pro's pys_cog_get_order_products_args(): the Purchase values cannot differ by cents
-            $order_total += (float) pys_round( $item->get_total() );
-            if ( $include_tax ) {
-                $order_total += (float) pys_round( $item->get_total_tax() );
-            }
-            if ( $line_cost === null ) {
-                continue;
-            }
-            $qlt  = $item->get_quantity();
-            $base = 0.0;
-            if ( $line_cost['type'] === 'percent' ) {
-                // a percent cost is a share of the line subtotal, like the COG plugin: discounted, before coupons
-                $price = pys_woo_line_unit_price( pys_round( $item->get_subtotal() ), pys_round( $item->get_subtotal_tax() ), $qlt, $include_tax );
-                if ( $price === false ) {
-                    $price_args = [ 'qty' => 1, 'price' => $productObject->get_price() ];
-                    $price      = $include_tax
-                        ? wc_get_price_including_tax( $productObject, $price_args )
-                        : wc_get_price_excluding_tax( $productObject, $price_args );
-                }
-                $base = $price * $qlt;
-            }
-            $cost += pys_cog_cost_amount( $line_cost, $qlt, $base );
-        }
-        return $order_total - $cost;
-    }
-
-    // ── PYS COG plugin path ───────────────────────────────────────────────────
-    // For pixel_cog: tax inclusion controlled by the PYS COG plugin's own setting
-    $isWithoutTax = get_option( '_pixel_cog_tax_calculating' ) == 'no';
-    $order_total  = 0.0;
-    $cost         = 0.0;
-    $custom_total = 0.0;
-    $cat_isset    = 0;
-    $notice       = '';
-    // Read global fallback values once before the loop
-    $global_cost  = get_option( '_pixel_cost_of_goods_cost_val' );
-    $global_type  = get_option( '_pixel_cost_of_goods_cost_type' );
-
-    foreach ( $order->get_items() as $item_id => $item ) {
-        $product_id = ( isset( $item['variation_id'] ) && 0 != $item['variation_id'] ? $item['variation_id'] : $item['product_id'] );
-        $product = wc_get_product($product_id);
-        if(!$product) continue;
-
-        // what the customer paid for the line, as in Pro and in the COG plugin
-        $order_total += (float) $item->get_total();
-        if ( ! $isWithoutTax ) {
-            $order_total += (float) $item->get_total_tax();
-        }
-
-        $product_id    = $product->get_id();
-
-        $cost_type    = get_post_meta( $product_id, '_pixel_cost_of_goods_cost_type', true );
-        $product_cost = get_post_meta( $product_id, '_pixel_cost_of_goods_cost_val', true );
-
-        if ( ! $product_cost && $product->is_type( 'variation' ) ) {
-            $cost_type    = get_post_meta( $product->get_parent_id(), '_pixel_cost_of_goods_cost_type', true );
-            $product_cost = get_post_meta( $product->get_parent_id(), '_pixel_cost_of_goods_cost_val', true );
-        }
-
-        $qlt   = $item['quantity'];
-        // a percent cost is a share of the line subtotal, like the COG plugin: discounted, before coupons
-        $price = pys_woo_line_unit_price( $item->get_subtotal(), $item->get_subtotal_tax(), $qlt, ! $isWithoutTax );
-        if ( $price === false ) {
-            $price_args = [ 'qty' => 1, 'price' => $product->get_price() ];
-            $price      = $isWithoutTax
-                ? wc_get_price_excluding_tax( $product, $price_args )
-                : wc_get_price_including_tax( $product, $price_args );
-        }
-
-        if ( $product_cost ) {
-            $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-            $custom_total += $price * $qlt;
-        } else {
-            // Single query for both val + type via the combined category helper
-            $cat_cog      = get_product_cog_by_cat( $product_id );
-            $product_cost = $cat_cog['val'];
-            $cost_type    = $cat_cog['type'];
-            if ( $product_cost ) {
-                $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-                $custom_total += $price * $qlt;
-                $notice        = 'Category Cost of Goods was used for some products.';
-                $cat_isset     = 1;
-            } elseif ( $global_cost ) {
-                $cost         += ( $global_type == 'percent' ) ? (float) $price * ( (float) $global_cost / 100 ) * $qlt : (float) $global_cost * $qlt;
-                $custom_total += $price * $qlt;
-                $notice        = $cat_isset ? 'Global and Category Cost of Goods was used for some products.' : 'Global Cost of Goods was used for some products.';
-            } else {
-                $notice = "Some products don't have Cost of Goods.";
-            }
-        }
-    }
-
-    return $order_total - $cost;
+    return pys_cog_get_lines_profit( pys_cog_get_order_products_args( $order ) )['profit'];
 }
+
+/**
+ * The product lines of an order the way Pro builds them for its Purchase event (same product id,
+ * quantity and pys_round()-ed totals, lines of deleted products skipped, deposit orders read from
+ * their parent order). Keep in sync with Pro's pys_cog_get_order_products_args().
+ *
+ * @param \WC_Order $order
+ * @return array[]
+ */
+function pys_cog_get_order_products_args( $order ) {
+    if ( class_exists( '\AWCDP_Order' ) && $order instanceof \AWCDP_Order && $order->get_parent_id() ) {
+        $parent = wc_get_order( $order->get_parent_id() );
+        if ( $parent ) {
+            $order = $parent;
+        }
+    }
+    $products = [];
+    foreach ( $order->get_items() as $item ) {
+        if ( ! ( $item instanceof \WC_Order_Item_Product ) ) {
+            continue;
+        }
+        $product = wc_get_product( $item->get_variation_id() ? $item->get_variation_id() : $item->get_product_id() );
+        if ( ! $product ) {
+            continue;
+        }
+        $products[] = [
+            'product_id'   => $product->get_id(),
+            'quantity'     => $item->get_quantity(),
+            'total'        => pys_round( $item->get_total() ),
+            'total_tax'    => pys_round( $item->get_total_tax() ),
+            'subtotal'     => pys_round( $item->get_subtotal() ),
+            'subtotal_tax' => pys_round( $item->get_subtotal_tax() ),
+        ];
+    }
+    return $products;
+}
+/**
+ * Cost and profit of the product lines of event args (pys_cog_get_lines_profit()).
+ *
+ * @param array $args Event args with 'products'.
+ * @return array{cost: float, profit: float}
+ */
 function getProductCogOrder( $args ) {
-    if ( ! isPixelCogActive() ) {
+    if ( ! pys_cog_source_is_available() ) {
         return [ 'cost' => 0, 'profit' => 0 ];
     }
-
-    $order_total  = 0.0;
-    $cost         = 0.0;
-    $custom_total = 0.0;
-    $isWithoutTax = get_option( '_pixel_cog_tax_calculating' ) == 'no';
-    // Read global fallback values once before the loop
-    $global_cost  = get_option( '_pixel_cost_of_goods_cost_val' );
-    $global_type  = get_option( '_pixel_cost_of_goods_cost_type' );
-
-    foreach ( $args['products'] as $productData ) {
-        $order_total += (float) $productData['total'];
-        if ( ! $isWithoutTax ) {
-            $order_total += (float) $productData['total_tax'];
-        }
-
-        $product_id    = $productData['product_id'];
-        $productObject = wc_get_product( $product_id );
-        if ( ! $productObject ) continue;
-
-        $cost_type    = get_post_meta( $productObject->get_id(), '_pixel_cost_of_goods_cost_type', true );
-        $product_cost = get_post_meta( $productObject->get_id(), '_pixel_cost_of_goods_cost_val', true );
-
-        if ( ! $product_cost && $productObject->is_type( 'variation' ) ) {
-            $cost_type    = get_post_meta( $productObject->get_parent_id(), '_pixel_cost_of_goods_cost_type', true );
-            $product_cost = get_post_meta( $productObject->get_parent_id(), '_pixel_cost_of_goods_cost_val', true );
-        }
-
-        $qlt   = $productData['quantity'];
-        // a percent cost is a share of the line subtotal, like the COG plugin: discounted, before coupons
-        $price = pys_woo_line_unit_price( $productData['subtotal'] ?? null, $productData['subtotal_tax'] ?? 0, $qlt, ! $isWithoutTax );
-        if ( $price === false ) {
-            $price_args = [ 'qty' => 1, 'price' => $productObject->get_price() ];
-            $price      = $isWithoutTax
-                ? wc_get_price_excluding_tax( $productObject, $price_args )
-                : wc_get_price_including_tax( $productObject, $price_args );
-        }
-
-        if ( $product_cost ) {
-            $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-            $custom_total += $price * $qlt;
-        } else {
-            // Single query for both val + type via the combined category helper
-            $cat_cog      = get_product_cog_by_cat( $product_id );
-            $product_cost = $cat_cog['val'];
-            $cost_type    = $cat_cog['type'];
-            if ( $product_cost ) {
-                $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-                $custom_total += $price * $qlt;
-            } elseif ( $global_cost ) {
-                $cost         += ( $global_type == 'percent' ) ? (float) $price * ( (float) $global_cost / 100 ) * $qlt : (float) $global_cost * $qlt;
-                $custom_total += $price * $qlt;
-            }
-        }
-    }
-
-    return [ 'cost' => $cost, 'profit' => $custom_total - $cost ];
+    return pys_cog_get_lines_profit( $args['products'] ?? [] );
 }
 
 /**
@@ -1287,6 +1266,9 @@ function poasAllProductsHaveCost( $order ) {
  * The check behind poasAllProductsHaveCost(), with the products named so a
  * report can say what to fix.
  *
+ * Every source goes through pys_cog_resolve_product_cost() (pys_cog_get_order_lines()); a line of
+ * a deleted product has no cost.
+ *
  * @param \WC_Order $order
  * @return array{source: string, available: bool, missing: array<int, array{id: int, name: string}>}
  *               'available' is false when the selected source cannot be read;
@@ -1294,79 +1276,24 @@ function poasAllProductsHaveCost( $order ) {
  *               product's id, 0 for a deleted product).
  */
 function pys_cog_order_cost_check( $order ) {
-    $source = pys_cog_get_source();
-    $check  = array(
-        'source'    => $source,
+    $check = array(
+        'source'    => pys_cog_get_source(),
         'available' => true,
         'missing'   => array(),
     );
 
-    // wc_cog / auto: every product line has to resolve to a cost; a deleted product does not
-    if ( $source !== 'pixel_cog' ) {
-        if ( ! pys_cog_source_is_available() ) {
-            $check['available'] = false;
-            return $check;
-        }
-        foreach ( pys_cog_get_order_lines( $order ) as $line ) {
-            if ( $line['product'] === null || $line['cost'] === null ) {
-                $check['missing'][] = array(
-                    'id'   => $line['product'] === null ? 0 : (int) $line['product_id'],
-                    'name' => (string) $line['name'],
-                );
-            }
-        }
-        return $check;
-    }
-
-    // PYS COG plugin: cascade through product → parent → category → global
-    if ( ! isPixelCogActive() ) {
+    if ( ! pys_cog_source_is_available() ) {
         $check['available'] = false;
         return $check;
     }
-
-    $global_cost = get_option( '_pixel_cost_of_goods_cost_val' );
-
-    foreach ( $order->get_items() as $item ) {
-        if ( ! ( $item instanceof \WC_Order_Item_Product ) ) {
-            continue;
+    foreach ( pys_cog_get_order_lines( $order ) as $line ) {
+        if ( $line['product'] === null || $line['cost'] === null ) {
+            $check['missing'][] = array(
+                'id'   => $line['product'] === null ? 0 : (int) $line['product_id'],
+                'name' => (string) $line['name'],
+            );
         }
-
-        $variation_id = $item->get_variation_id();
-        $product_id   = $variation_id ? $variation_id : $item->get_product_id();
-
-        // Level 1: product meta
-        $product_cost = get_post_meta( $product_id, '_pixel_cost_of_goods_cost_val', true );
-        if ( $product_cost !== '' && is_numeric( $product_cost ) ) {
-            continue;
-        }
-
-        // Level 2: parent product meta (if variation)
-        if ( $variation_id ) {
-            $parent_id    = $item->get_product_id();
-            $product_cost = get_post_meta( $parent_id, '_pixel_cost_of_goods_cost_val', true );
-            if ( $product_cost !== '' && is_numeric( $product_cost ) ) {
-                continue;
-            }
-        }
-
-        // Level 3: category cost
-        $cat_cost = get_product_cost_by_cat( $product_id );
-        if ( $cat_cost !== '' && $cat_cost !== false && is_numeric( $cat_cost ) ) {
-            continue;
-        }
-
-        // Level 4: global cost
-        if ( $global_cost !== '' && $global_cost !== false && is_numeric( $global_cost ) ) {
-            continue;
-        }
-
-        // No cost found at any level
-        $check['missing'][] = array(
-            'id'   => (int) $item->get_product_id(),
-            'name' => (string) $item->get_name(),
-        );
     }
-
     return $check;
 }
 
@@ -1460,172 +1387,44 @@ function pys_meta_event_covers_whole_order( $order, $params, $products = null ) 
     return $order_qty > 0 && abs( $event_qty - $order_qty ) < 0.0001;
 }
 
+/**
+ * Profit of the cart for an event value: the cart lines through pys_cog_get_lines_profit(), every
+ * source. '' when the cart is not available.
+ *
+ * @return float|string
+ */
 function getAvailableProductCogCart() {
     if ( ! isWooCartAvailable() ) return '';
 
-    $shipping        = WC()->cart->get_shipping_total();
-    $cart_total_base = WC()->cart->get_total( 'edit' ) - $shipping;
-
-    // ── 'wc_cog' and 'auto': every line through the resolver and its own tax rule ──
-    if ( pys_cog_get_source() !== 'pixel_cog' && pys_cog_source_is_available() ) {
-        $default_source = pys_cog_default_tax_source();
-        // goods without any tax; each line then adds back its own tax when its rule says so
-        $cart_total = $cart_total_base - WC()->cart->get_total_tax();
-        if ( pys_cog_line_includes_tax( $default_source ) ) {
-            $cart_total += (float) WC()->cart->get_fee_tax(); // fees are not product lines: default rule
-        }
-        $cost       = 0.0;
-        foreach ( WC()->cart->cart_contents as $item ) {
-            $product_id = ( isset( $item['variation_id'] ) && 0 != $item['variation_id'] )
-                ? $item['variation_id']
-                : $item['product_id'];
-            $product     = wc_get_product( $product_id );
-            $line_cost   = $product ? pys_cog_resolve_product_cost( $product ) : null;
-            $include_tax = pys_cog_line_includes_tax( $line_cost !== null ? $line_cost['source'] : $default_source );
-            if ( $include_tax ) {
-                $cart_total += (float) ( $item['line_tax'] ?? 0 );
-            }
-            if ( $line_cost === null ) {
-                continue;
-            }
-            $qlt  = $item['quantity'];
-            $base = 0.0;
-            if ( $line_cost['type'] === 'percent' ) {
-                $price = pys_woo_line_unit_price( $item['line_subtotal'] ?? null, $item['line_subtotal_tax'] ?? 0, $qlt, $include_tax );
-                if ( $price === false ) {
-                    $price_args = [ 'qty' => 1, 'price' => $product->get_price() ];
-                    $price      = $include_tax
-                        ? wc_get_price_including_tax( $product, $price_args )
-                        : wc_get_price_excluding_tax( $product, $price_args );
-                }
-                $base = $price * $qlt;
-            }
-            $cost += pys_cog_cost_amount( $line_cost, $qlt, $base );
-        }
-        return $cart_total - $cost;
+    $lines = [];
+    foreach ( WC()->cart->cart_contents as $item ) {
+        $lines[] = [
+            'product_id'   => ( isset( $item['variation_id'] ) && 0 != $item['variation_id'] ) ? $item['variation_id'] : $item['product_id'],
+            'quantity'     => $item['quantity'],
+            'total'        => $item['line_total'] ?? 0,
+            'total_tax'    => $item['line_tax'] ?? 0,
+            'subtotal'     => $item['line_subtotal'] ?? null,
+            'subtotal_tax' => $item['line_subtotal_tax'] ?? 0,
+        ];
     }
-
-    // ── PYS COG plugin path ───────────────────────────────────────────────────
-    // For pixel_cog: tax inclusion controlled by the PYS COG plugin's own setting
-    $isWithoutTax = get_option( '_pixel_cog_tax_calculating' ) == 'no';
-    $cart_total   = $cart_total_base;
-    if ( $isWithoutTax ) {
-        $cart_total -= WC()->cart->get_total_tax();
-    } else {
-        $cart_total -= WC()->cart->get_shipping_tax();
-    }
-
-    // Read global fallback values once before the loop
-    $global_cost  = get_option( '_pixel_cost_of_goods_cost_val' );
-    $global_type  = get_option( '_pixel_cost_of_goods_cost_type' );
-
-    $cost         = 0.0;
-    $custom_total = 0.0;
-    $cat_isset    = 0;
-    $notice       = '';
-
-    foreach ( WC()->cart->cart_contents as $cart_item_key => $item ) {
-        $product_id = ( isset( $item['variation_id'] ) && 0 != $item['variation_id'] )
-            ? $item['variation_id']
-            : $item['product_id'];
-
-        $product = wc_get_product( $product_id );
-        if ( ! $product ) continue;
-
-        $cost_type    = get_post_meta( $product->get_id(), '_pixel_cost_of_goods_cost_type', true );
-        $product_cost = get_post_meta( $product->get_id(), '_pixel_cost_of_goods_cost_val', true );
-
-        if ( ! $product_cost && $product->is_type( 'variation' ) ) {
-            $cost_type    = get_post_meta( $product->get_parent_id(), '_pixel_cost_of_goods_cost_type', true );
-            $product_cost = get_post_meta( $product->get_parent_id(), '_pixel_cost_of_goods_cost_val', true );
-        }
-
-        $qlt   = $item['quantity'];
-        // a percent cost is a share of what the customer pays for the line, which discount plugins
-        // have already set_price()'d: the same base the COG plugin uses (the line subtotal)
-        $price = pys_woo_line_unit_price( $item['line_subtotal'] ?? null, $item['line_subtotal_tax'] ?? 0, $qlt, ! $isWithoutTax );
-        if ( $price === false ) {
-            $price_args = [ 'qty' => 1, 'price' => $product->get_price() ];
-            $price      = $isWithoutTax
-                ? wc_get_price_excluding_tax( $product, $price_args )
-                : wc_get_price_including_tax( $product, $price_args );
-        }
-
-        if ( $product_cost ) {
-            $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-            $custom_total += $price * $qlt;
-        } else {
-            // Single query for both val + type via the combined category helper
-            $cat_cog      = get_product_cog_by_cat( $product_id );
-            $product_cost = $cat_cog['val'];
-            $cost_type    = $cat_cog['type'];
-            if ( $product_cost ) {
-                $cost         += ( $cost_type == 'percent' ) ? $price * ( (float) $product_cost / 100 ) * $qlt : (float) $product_cost * $qlt;
-                $custom_total += $price * $qlt;
-                $notice        = 'Category Cost of Goods was used for some products.';
-                $cat_isset     = 1;
-            } elseif ( $global_cost ) {
-                $cost         += ( $global_type == 'percent' ) ? (float) $price * ( (float) $global_cost / 100 ) * $qlt : (float) $global_cost * $qlt;
-                $custom_total += $price * $qlt;
-                $notice        = $cat_isset ? 'Global and Category Cost of Goods was used for some products.' : 'Global Cost of Goods was used for some products.';
-            } else {
-                $notice = "Some products don't have Cost of Goods.";
-            }
-        }
-    }
-
-    return $cart_total - $cost;
+    return pys_cog_get_lines_profit( $lines )['profit'];
 }
 
 /**
  * get_product_cog_by_cat.
  *
- * Fetches COG value AND type for a product from its WooCommerce categories in a single
- * wp_get_post_terms() call. Results are cached per product_id for the duration of the request.
- * Selects the category with the numerically highest cost value (same behaviour as the
- * original asort/end approach, but only for categories that have a numeric value set).
+ * COG value and type of the category cost pys_cog_resolve_category_cost() picks for a product
+ * (a variation uses its parent's categories; several → the most money). Kept for external callers.
  *
  * @param int $product_id
- * @return array{val: string, type: string}
+ * @return array{val: string, type: string} val '' = no category cost.
  */
 function get_product_cog_by_cat( $product_id ) {
-    static $cache = [];
-    if ( isset( $cache[ $product_id ] ) ) {
-        return $cache[ $product_id ];
+    $cat = pys_cog_resolve_category_cost( $product_id );
+    if ( $cat === null ) {
+        return [ 'val' => '', 'type' => '' ];
     }
-
-    $empty     = [ 'val' => '', 'type' => '' ];
-    $term_list = wp_get_post_terms( $product_id, 'product_cat', [ 'fields' => 'ids' ] );
-
-    if ( empty( $term_list ) || is_wp_error( $term_list ) ) {
-        $cache[ $product_id ] = $empty;
-        return $empty;
-    }
-
-    $candidates = [];
-    foreach ( $term_list as $term_id ) {
-        $val = get_term_meta( $term_id, '_pixel_cost_of_goods_cost_val', true );
-        if ( $val !== '' && is_numeric( $val ) ) {
-            $candidates[ $term_id ] = [
-                'val'  => $val,
-                'type' => get_term_meta( $term_id, '_pixel_cost_of_goods_cost_type', true ),
-            ];
-        }
-    }
-
-    if ( empty( $candidates ) ) {
-        $cache[ $product_id ] = $empty;
-        return $empty;
-    }
-
-    // Use the category with the highest numeric cost value
-    uasort( $candidates, function ( $a, $b ) {
-        return (float) $a['val'] <=> (float) $b['val'];
-    } );
-
-    $max                  = end( $candidates );
-    $cache[ $product_id ] = $max;
-    return $max;
+    return [ 'val' => (string) $cat['val'], 'type' => $cat['type'] ];
 }
 
 /**

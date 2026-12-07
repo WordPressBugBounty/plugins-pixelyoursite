@@ -51,6 +51,12 @@ class Consent {
 			$this->consentData = $this->readCookieYesConsent();
 			$has_cookie        = true;
 
+		} elseif ( null !== ( $cookie_notice = $this->readCookieNoticeConsent() ) ) {
+
+			// Cookie Notice keeps the answer in its own cookie; pys_consent may be missing.
+			$this->consentData = array_fill_keys( array_keys( $this->consentData ), $cookie_notice );
+			$has_cookie        = true;
+
 		} elseif ( isset( $_COOKIE[ $this->consentKey ] ) && !empty( $_COOKIE[ $this->consentKey ] ) ) {
 
 			$consent = json_decode( base64_decode( sanitize_text_field( $_COOKIE[ $this->consentKey ] ) ), true );
@@ -187,6 +193,23 @@ class Consent {
 		}
 
 		return $consent;
+	}
+
+	/**
+	 * The visitor's answer as Cookie Notice stores it, when the integration is on.
+	 *
+	 * @return bool|null Null when there is no answer yet.
+	 */
+	private function readCookieNoticeConsent(): ?bool {
+
+		if ( !isset( $_COOKIE[ 'cookie_notice_accepted' ] )
+			|| !isCookieNoticePluginActivated()
+			|| !PYS()->getOption( 'gdpr_cookie_notice_integration_enabled' )
+		) {
+			return null;
+		}
+
+		return 'true' === $_COOKIE[ 'cookie_notice_accepted' ];
 	}
 
 	private function disableAllPixels(): void {

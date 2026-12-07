@@ -485,8 +485,8 @@ function getWooCartSubtotal() {
 }
 
 /**
- * Price minus Cost of Goods of one product line under the 'pixel_cog' source: the PYS COG add-on
- * cascade (product → parent → category → global) and its own tax setting.
+ * Profit of a product line by the PYS COG add-on cascade, whatever source is selected.
+ * Kept for external callers: pys_cog_get_product_profit() is the event value of the selected source.
  *
  * @param \WC_Product  $product
  * @param int          $quantity
@@ -494,28 +494,7 @@ function getWooCartSubtotal() {
  * @return string
  */
 function pys_woo_get_cog_product_value( $product, $quantity, $price ) {
-    $price_args = [ 'qty' => $quantity, 'price' => $price ];
-    if ( get_option( '_pixel_cog_tax_calculating' ) == 'no' ) {
-        $amount = wc_get_price_excluding_tax( $product, $price_args );
-    } else {
-        $amount = wc_get_price_including_tax( $product, $price_args );
-    }
-
-    $cog = getAvailableProductCog( $product );
-
-    if ( $cog['val'] ) {
-        if ( $cog['type'] === 'percent' ) {
-            // Percent: subtract percentage of the total taxed/untaxed amount
-            $value = (float) $amount - ( (float) $amount * (float) $cog['val'] / 100 );
-        } else {
-            // Fixed COG is per-unit: subtract (cost_per_unit × quantity) from total amount
-            $value = (float) $amount - ( (float) $cog['val'] * (int) $quantity );
-        }
-    } else {
-        $value = (float) $amount;
-    }
-
-    return formatPriceTrimZeros( $value );
+    return pys_cog_calculate_product_profit( $product, $quantity, $price, 'pixel_cog' );
 }
 
 function getWooEventValue( $valueOption, $global, $percent, $product_id,$qty ) {
@@ -525,7 +504,7 @@ function getWooEventValue( $valueOption, $global, $percent, $product_id,$qty ) {
     if(!$product) return 0;
 
     if ( $valueOption == 'cog' && pys_cog_source_is_available() ) {
-        return pys_cog_get_product_profit( $product, $qty, pys_woo_product_price_after_discounts( $product, $qty ) );
+        return formatPriceTrimZeros( pys_cog_event_value( pys_cog_get_product_profit( $product, $qty, pys_woo_product_price_after_discounts( $product, $qty ) ) ) );
     }
 
     $amount = getWooProductPriceToDisplay( $product_id, $qty );
@@ -562,16 +541,16 @@ function getWooEventValueOrder( $valueOption, $order, $global, $percent = 100 ) 
             break;
 
         case 'cog':
-            // 'pixel_cog': the order profit (the add-on's stored meta, else its cascade), unchanged.
-            // 'auto' / 'wc_cog': profit per line with the resolver; a line without a cost stays in
-            // the total at zero cost, so the value is never 0 just because a product has no cost
-            // (the number the Pro Purchase builder reports). The order amount when no source is available.
+            // 'pixel_cog': the order profit (the add-on's stored meta, else its cascade).
+            // 'auto' / 'wc_cog': profit of the lines that have a cost (getAvailableProductCogOrder()),
+            // the number the Pro Purchase builder reports. A loss is sent as 0.
+            // The order amount when no source is available.
             if ( ! pys_cog_source_is_available() ) {
                 $value = (float) $amount;
             } elseif ( pys_cog_get_source() === 'pixel_cog' ) {
-                $value = (float) round( pys_cog_get_order_profit( $order ), 2 );
+                $value = (float) round( pys_cog_event_value( pys_cog_get_order_profit( $order ) ), 2 );
             } else {
-                $value = (float) round( getAvailableProductCogOrder( $order ), 2 );
+                $value = (float) round( pys_cog_event_value( getAvailableProductCogOrder( $order ) ), 2 );
             }
             break;
 
@@ -618,7 +597,7 @@ function getWooEventValueCart( $valueOption, $global, $percent = 100, $use_order
         // getAvailableProductCogCart() now handles both 'pixel_cog' and 'wc_cog' sources
         $cog_value = getAvailableProductCogCart();
         if ( $cog_value !== '' && is_numeric( $cog_value ) ) {
-            return (float) round( $cog_value, 2 );
+            return (float) round( pys_cog_event_value( $cog_value ), 2 );
         }
         if ( get_option( '_pixel_cog_tax_calculating' ) == 'no' ) {
             return WC()->cart->cart_contents_total;

@@ -4,7 +4,7 @@ Tags: Meta Pixel, Meta Conversion API, Google Analytics 4, Google Tag Manager, O
 Requires at least: 3.0.1
 Requires PHP: 5.4
 Tested up to: 7.1
-Stable tag: 11.4.7.1
+Stable tag: 11.4.8
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -324,6 +324,19 @@ NO, absolutely not! We don't track any type of data about your website. We simpl
 
 
 == Changelog ==
+
+= PixelYourSite 11.4.8 =
+
+7 December 2026
+
+* Improvement: Visitor-side server events wait at most 5 seconds for a response (3 seconds to connect), so pages are not held up by a slow ad platform.
+
+* Improvement: Server events that could not be delivered are retried later without using up an attempt.
+
+* Fix: Cookie Notice consent is recognized, so events wait for the visitor's choice.
+
+* Fix: A loss on an order's Cost of Goods profit is sent as 0 instead of a negative value.
+
 
 = PixelYourSite 11.4.7.1 =
 

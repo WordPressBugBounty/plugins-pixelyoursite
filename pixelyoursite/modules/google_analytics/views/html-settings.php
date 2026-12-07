@@ -87,6 +87,24 @@ use PixelYourSite\GA\Helpers;
                 <div class="line"></div>
                 <div class="pro-feature-container d-flex align-items-center justify-content-between">
                     <div>
+                        <div class="d-flex align-items-center mb-24">
+                            <?php renderDummySwitcher(); ?>
+                            <h4 class="switcher-label secondary_heading"><?php _e('Enable Google Tag Gateway', 'pys');?></h4>
+                        </div>
+                        <p class="text-gray mb-16">
+                            <?php _e('Serve your Google tags from your own domain, so ad blockers affect them less. Set the gateway up in Google first; it needs a proxy such as Cloudflare. Using consent mode? Choose the manual setup.', 'pys');?>
+                            <a class="link" target="_blank" href="https://www.pixelyoursite.com/docs/google-tag-gateway?utm_source=plugin&utm_medium=free&utm_campaign=tag-gateway"><?php _e('Read our PixelYourSite guide', 'pys');?>.</a>
+                        </p>
+                        <h4 class="primary_heading mb-4"><?php _e('Measurement path:', 'pys');?></h4>
+                        <div class="d-flex align-items-center">
+                            <?php renderDummyTextInput( 'metrics' ); ?>
+                        </div>
+                    </div>
+                    <?php renderProBadge(); ?>
+                </div>
+                <div class="line"></div>
+                <div class="pro-feature-container d-flex align-items-center justify-content-between">
+                    <div>
                         <div class="d-flex align-items-center justify-content-between mb-4">
                             <div class="d-flex align-items-center flex-with-badge">
                                 <?php renderDummySwitcher(); ?>
