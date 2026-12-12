@@ -14,6 +14,20 @@ if ( ! defined( 'ABSPATH' ) ) {
  * that keeps the index-aligned parallel arrays (id / token / per-ID data) in
  * lockstep. Writes go through setOption()+updateOptions([]) so the array
  * sanitizers (which drop empties and reindex) cannot break that alignment.
+ *
+ * Because the write skips the sanitizers, computeChanges() applies the rules
+ * itself, as its last step, to everything a profile asks for:
+ * - keys excluded from profiles (access control, license, MCP posture) are
+ *   never written, by anyone: not by an import and not by a restore;
+ * - every other value is cleaned the way saving the settings form cleans it
+ *   (Settings::sanitizeImportedValue()), with list positions kept, so a
+ *   profile can store nothing the settings pages would not;
+ * - Head & Footer scripts are raw by design: they are imported and restored
+ *   only for a user who may post unfiltered HTML (canImportScripts()), the
+ *   rule of the Head & Footer page itself;
+ * - a restore puts whole rows back: exactly as they were for such a user, and
+ *   through the same sanitizers for anyone else, because a snapshot may hold
+ *   values stored before imports were cleaned.
  */
 class SiteProfileImporter {
 
@@ -27,6 +41,12 @@ class SiteProfileImporter {
 
     /** @var array Decoded profile (associative). */
     private $profile;
+
+    /** Slug of the module that holds raw scripts. */
+    const SCRIPTS_MODULE = 'head_footer';
+
+    /** @var bool True when the WP-CLI command drives the importer (see runAsOperator()). */
+    private static $operator = false;
 
     /**
      * Private constructor — use fromString()/fromArray().
@@ -190,7 +210,117 @@ class SiteProfileImporter {
             $changes = $this->applyRemap( $changes, $remap );
         }
 
+        // Last step on purpose: whatever the blocks above produced passes the
+        // same checks before it can be shown in a diff or written.
+        foreach ( $changes as $slug => $fields ) {
+
+            $instance = SiteProfileModuleRegistry::resolve( $slug );
+
+            if ( $instance === null || ( $slug === self::SCRIPTS_MODULE && ! self::canImportScripts() ) ) {
+                $fields = array();
+            } else {
+                $fields = self::sanitizeFields( $instance, self::withoutExcludedKeys( $slug, (array) $fields ) );
+            }
+
+            if ( empty( $fields ) ) {
+                unset( $changes[ $slug ] );
+            } else {
+                $changes[ $slug ] = $fields;
+            }
+        }
+
         return $changes;
+    }
+
+    /**
+     * Declare that the caller is the site operator, not a logged-in user: the
+     * WP-CLI command does, because a shell session has no user to ask.
+     * Nothing reachable over HTTP may call this.
+     *
+     * @return void
+     */
+    public static function runAsOperator(): void {
+        self::$operator = true;
+    }
+
+    /**
+     * Whether the caller may import or restore Head & Footer scripts.
+     *
+     * They are stored and printed as they are, so they need what the Head &
+     * Footer page needs on top of plugin access: the permission to post
+     * unfiltered HTML. Everything else in a profile needs plugin access only.
+     *
+     * @return bool
+     */
+    public static function canImportScripts(): bool {
+        return self::$operator || current_user_can( 'unfiltered_html' );
+    }
+
+    /**
+     * Message for a user whose import or restore leaves the scripts out, or '' for one who can write them.
+     *
+     * @return string
+     */
+    public static function getScriptsNotice(): string {
+        if ( self::canImportScripts() ) {
+            return '';
+        }
+        return 'Head & Footer scripts were left out: your user role cannot post unfiltered HTML (unfiltered_html), which the Head & Footer page asks for too. All other settings are imported and restored as usual.';
+    }
+
+    /**
+     * Whether the profile carries Head & Footer scripts.
+     *
+     * @return bool
+     */
+    public function hasScripts(): bool {
+        return isset( $this->profile['modules'][ self::SCRIPTS_MODULE ] );
+    }
+
+    /**
+     * Drop the keys a profile never carries (access control, license, MCP posture...).
+     *
+     * @param string $slug   Module slug.
+     * @param array  $fields field => value
+     *
+     * @return array
+     */
+    private static function withoutExcludedKeys( $slug, array $fields ): array {
+        foreach ( array_keys( $fields ) as $key ) {
+            if ( SiteProfileConfig::isExcludedKey( $slug, (string) $key ) ) {
+                unset( $fields[ $key ] );
+            }
+        }
+        return $fields;
+    }
+
+    /**
+     * Clean a module's incoming values the way its settings form would.
+     *
+     * @param Settings $instance Module.
+     * @param array    $fields   field => value
+     *
+     * @return array The fields that may be written.
+     */
+    private static function sanitizeFields( $instance, array $fields ): array {
+
+        $out = array();
+
+        foreach ( $fields as $key => $value ) {
+
+            // What the site already holds brings nothing new: leave it exactly as it is.
+            if ( self::valuesEqual( $instance->getOption( $key ), $value ) ) {
+                $out[ $key ] = $value;
+                continue;
+            }
+
+            $value = $instance->sanitizeImportedValue( $key, $value );
+            if ( $value !== null ) {
+                $out[ $key ] = $value;
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -292,6 +422,10 @@ class SiteProfileImporter {
 
         if ( ! empty( $module_plan['include_automatic_events'] ) && isset( $module_data['automatic_events'] ) ) {
             foreach ( (array) $module_data['automatic_events'] as $key => $value ) {
+                // This block carries the Automatic Events settings and nothing else.
+                if ( ! SiteProfileConfig::isAutomaticEventKey( $key ) || SiteProfileConfig::isExcludedKey( 'core', $key ) ) {
+                    continue;
+                }
                 $out[ $key ] = $value;
             }
         }
@@ -747,7 +881,12 @@ class SiteProfileImporter {
      */
     private function writeModuleValues( $instance, array $fields ): void {
         $instance->reloadOptions();
+        $slug = $instance->getSlug();
         foreach ( $fields as $key => $value ) {
+            // computeChanges() already drops these; a profile never writes them.
+            if ( SiteProfileConfig::isExcludedKey( $slug, (string) $key ) ) {
+                continue;
+            }
             $current = $instance->getOption( $key );
             if ( is_scalar( $current ) && ( is_array( $value ) || is_object( $value ) ) ) {
                 continue;
@@ -766,51 +905,232 @@ class SiteProfileImporter {
      */
     public static function restore( $id = null ): bool {
 
-        $snapshots = self::readSnapshots();
-        if ( empty( $snapshots ) ) {
-            return false;
-        }
-
-        $target = null;
-        if ( $id === null || $id === '' ) {
-            $target = $snapshots[0];
-        } else {
-            $id = sanitize_key( (string) $id );
-            foreach ( $snapshots as $snapshot ) {
-                if ( isset( $snapshot['id'] ) && sanitize_key( (string) $snapshot['id'] ) === $id ) {
-                    $target = $snapshot;
-                    break;
-                }
-            }
-        }
-
-        if ( ! is_array( $target ) ) {
+        $target = self::findSnapshot( $id );
+        if ( $target === null ) {
             return false;
         }
 
         global $wpdb;
         $table = Settings::storage_table();
 
+        // The scripts row goes back only for a user who could have written it
+        // (restoreLeavesScripts() is how a caller tells the user).
+        $restricted  = ! self::canImportScripts();
+        $scripts_row = $restricted ? 'pys_' . self::SCRIPTS_MODULE : '';
+
+        // A snapshot is a whole row, so it also holds the keys a profile never
+        // carries (access control, license, MCP posture). Those keep the value
+        // they have now: an import cannot change them, and neither can undoing one.
         foreach ( (array) ( $target['rows'] ?? array() ) as $option_name => $option_value ) {
-            $exists = $wpdb->get_var(
-                $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE option_name = %s", $option_name )
+
+            if ( $option_name === $scripts_row ) {
+                continue;
+            }
+
+            $slug    = preg_replace( '/^pys_/', '', (string) $option_name );
+            $current = $wpdb->get_var(
+                $wpdb->prepare( "SELECT option_value FROM {$table} WHERE option_name = %s LIMIT 1", $option_name )
             );
-            if ( $exists ) {
+
+            if ( $restricted ) {
+                $option_value = self::cleanSnapshotRow( $slug, $option_value, $current );
+                if ( $option_value === null ) {
+                    continue; // nothing here can be checked: leave the row as it is
+                }
+            }
+
+            $option_value = self::keepExcludedKeys( $slug, $option_value, $current );
+
+            if ( $current !== null ) {
                 $wpdb->update( $table, array( 'option_value' => $option_value ), array( 'option_name' => $option_name ), array( '%s' ), array( '%s' ) );
             } else {
                 $wpdb->insert( $table, array( 'option_name' => $option_name, 'option_value' => $option_value, 'migrated' => 1 ), array( '%s', '%s', '%d' ) );
             }
         }
 
-        // Rows that did not exist before that import are removed again.
+        // Rows that did not exist before that import go back to defaults. A row
+        // that holds excluded keys is cut down to those keys instead of being
+        // deleted, which reads the same for every other setting.
         foreach ( (array) ( $target['absent'] ?? array() ) as $option_name ) {
-            $wpdb->delete( $table, array( 'option_name' => $option_name ), array( '%s' ) );
+
+            if ( $option_name === $scripts_row ) {
+                continue;
+            }
+
+            $slug    = preg_replace( '/^pys_/', '', (string) $option_name );
+            $current = $wpdb->get_var(
+                $wpdb->prepare( "SELECT option_value FROM {$table} WHERE option_name = %s LIMIT 1", $option_name )
+            );
+            if ( $current === null ) {
+                continue;
+            }
+
+            $kept = self::unserializeRow( self::keepExcludedKeys( $slug, maybe_serialize( array() ), $current ) );
+            if ( empty( $kept ) ) {
+                $wpdb->delete( $table, array( 'option_name' => $option_name ), array( '%s' ) );
+            } else {
+                $wpdb->update( $table, array( 'option_value' => maybe_serialize( $kept ) ), array( 'option_name' => $option_name ), array( '%s' ), array( '%s' ) );
+            }
         }
 
         // Invalidate cached option table flag / loaded values.
         wp_cache_flush();
 
         return true;
+    }
+
+    /**
+     * Whether restoring this snapshot would leave the Head & Footer scripts as
+     * they are now, because the current user may not write them.
+     *
+     * @param string|null $id Snapshot id; null means the most recent snapshot.
+     *
+     * @return bool
+     */
+    public static function restoreLeavesScripts( $id = null ): bool {
+
+        if ( self::canImportScripts() ) {
+            return false;
+        }
+
+        $target = self::findSnapshot( $id );
+        if ( $target === null ) {
+            return false;
+        }
+
+        $scripts_row = 'pys_' . self::SCRIPTS_MODULE;
+
+        return isset( $target['rows'][ $scripts_row ] )
+            || in_array( $scripts_row, (array) ( $target['absent'] ?? array() ), true );
+    }
+
+    /**
+     * Pick a snapshot from the backup stack.
+     *
+     * @param string|null $id Snapshot id; null or '' means the most recent snapshot.
+     *
+     * @return array|null
+     */
+    private static function findSnapshot( $id ) {
+
+        $snapshots = self::readSnapshots();
+        if ( empty( $snapshots ) ) {
+            return null;
+        }
+
+        if ( $id === null || $id === '' ) {
+            return is_array( $snapshots[0] ) ? $snapshots[0] : null;
+        }
+
+        $id = sanitize_key( (string) $id );
+        foreach ( $snapshots as $snapshot ) {
+            if ( is_array( $snapshot ) && isset( $snapshot['id'] ) && sanitize_key( (string) $snapshot['id'] ) === $id ) {
+                return $snapshot;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Pass a snapshot row through the form sanitizers, for a user who may not
+     * post unfiltered HTML: the row may hold values stored before imports were
+     * cleaned, and a restore must not be the way to bring them back.
+     *
+     * A value equal to the current one is kept as it is. One that the field's
+     * sanitizer refuses keeps its current value.
+     *
+     * @param string      $slug     Module slug.
+     * @param string      $snapshot Serialized snapshot row.
+     * @param string|null $current  Serialized current row, or null when there is none.
+     *
+     * @return string|null Serialized row to write, or null when the row cannot be checked.
+     */
+    private static function cleanSnapshotRow( $slug, $snapshot, $current ) {
+
+        $row      = self::unserializeRow( $snapshot );
+        $instance = SiteProfileModuleRegistry::resolve( $slug );
+        if ( $row === null || $instance === null ) {
+            return null;
+        }
+
+        $current_row = self::unserializeRow( $current );
+        if ( $current_row === null ) {
+            $current_row = array();
+        }
+
+        foreach ( $row as $key => $value ) {
+
+            if ( SiteProfileConfig::isExcludedKey( $slug, (string) $key ) ) {
+                continue; // keepExcludedKeys() takes care of these
+            }
+
+            $has_current = array_key_exists( $key, $current_row );
+            if ( $has_current && self::valuesEqual( $current_row[ $key ], $value ) ) {
+                continue;
+            }
+
+            $clean = $instance->sanitizeImportedValue( $key, $value );
+            if ( $clean !== null ) {
+                $row[ $key ] = $clean;
+            } elseif ( $has_current ) {
+                $row[ $key ] = $current_row[ $key ];
+            } else {
+                unset( $row[ $key ] );
+            }
+        }
+
+        return maybe_serialize( $row );
+    }
+
+    /**
+     * Put the current values of the excluded keys into a snapshot row.
+     *
+     * @param string      $slug     Module slug.
+     * @param string      $snapshot Serialized snapshot row.
+     * @param string|null $current  Serialized current row, or null when there is none.
+     *
+     * @return string Serialized row to write.
+     */
+    private static function keepExcludedKeys( $slug, $snapshot, $current ) {
+
+        $snapshot_row = self::unserializeRow( $snapshot );
+        if ( $snapshot_row === null ) {
+            return $snapshot; // not a settings array: leave it as it is
+        }
+        $current_row = self::unserializeRow( $current );
+        if ( $current_row === null ) {
+            $current_row = array();
+        }
+
+        $keys = array_unique( array_merge( array_keys( $snapshot_row ), array_keys( $current_row ) ) );
+        foreach ( $keys as $key ) {
+            if ( ! SiteProfileConfig::isExcludedKey( $slug, (string) $key ) ) {
+                continue;
+            }
+            if ( array_key_exists( $key, $current_row ) ) {
+                $snapshot_row[ $key ] = $current_row[ $key ];
+            } else {
+                unset( $snapshot_row[ $key ] );
+            }
+        }
+
+        return maybe_serialize( $snapshot_row );
+    }
+
+    /**
+     * Decode a stored settings row without allowing any object types.
+     *
+     * @param mixed $value Raw row value.
+     *
+     * @return array|null The settings array, or null when the value is not one.
+     */
+    private static function unserializeRow( $value ) {
+        if ( ! is_string( $value ) || ! is_serialized( $value ) ) {
+            return null;
+        }
+        $data = unserialize( $value, array( 'allowed_classes' => false ) );
+        return is_array( $data ) ? $data : null;
     }
 
     /**

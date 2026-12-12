@@ -104,7 +104,8 @@ class Facebook extends Settings implements Pixel {
 			'sendEventId'                => $serverApiEnabled || count( $metaEnabledCapiPixels ) > 0,
 			'send_external_id'           => $this->getOption( 'send_external_id' ),
 			'enabled_medical'            => $this->getOption( 'enabled_medical' ),
-			'do_not_track_medical_param' => $this->getOption( 'do_not_track_medical_param' ),
+			'do_not_track_medical_param' => SensitiveData::selectedParams(),
+			'sensitive_search'           => SensitiveData::jsOptions(),
 			'meta_ldu'                   => $this->getLDUMode(),
 		);
 	}
@@ -139,6 +140,12 @@ class Facebook extends Settings implements Pixel {
     public function generateEvents($event) {
         $pixelEvents = [];
         if ( ! $this->configured() ) {
+            return [];
+        }
+
+        // "Don't track search pages" (Sensitive Data): no Meta event for this page,
+        // browser or CAPI.
+        if ( SensitiveData::blocksCurrentRequest() ) {
             return [];
         }
 
@@ -419,7 +426,7 @@ class Facebook extends Settings implements Pixel {
 
 	public function outputNoScriptEvents() {
 	 
-		if ( ! $this->configured() || $this->getOption('disable_noscript')) {
+		if ( ! $this->configured() || $this->getOption('disable_noscript') || SensitiveData::blocksCurrentRequest() ) {
 			return;
 		}
 
@@ -493,7 +500,7 @@ class Facebook extends Settings implements Pixel {
 
 		if ( wooProductIsType( $product, 'variable' ) && ! Helpers\facebookVariableAsSimple() ) {
 			$params['content_type'] = 'product_group';
-			// A product_group event carries the group ID (parent post ID), not the parent's item ID.
+			// A product_group event carries the group ID (parent post ID, or the parent SKU when that option is on), not the parent's item ID.
 			if ( Helpers\isDefaultWooContentIdLogic() ) {
 				$params['content_ids'] = Helpers\getFacebookWooProductGroupId( $post->ID );
 			}

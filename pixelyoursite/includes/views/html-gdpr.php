@@ -161,6 +161,7 @@ if ( !defined( 'ABSPATH' ) ) {
                         </div>
                     </div>
                 </div>
+<?php include PYS_FREE_VIEW_PATH . '/html-gdpr-wp-consent-api.php'; ?>
                 <!-- Cookiebot -->
                 <div class="card card-style6 consent-plugin-card">
                     <div class="card-header card-header-style2 disable-card-wrap d-flex justify-content-between align-items-center">
@@ -205,9 +206,15 @@ if ( !defined( 'ABSPATH' ) ) {
                         </div>
                         <div class="mb-24">
                             <div class="mb-8">
-                                <label class="primary_heading">Google Ads consent category:</label>
+                                <label class="primary_heading">PixelYourSite cookies consent category:</label>
                             </div>
-                            <?php PYS()->render_text_input(  'gdpr_cookiebot_google_ads_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
+                            <?php PYS()->render_text_input(  'gdpr_cookiebot_pys_cookies_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
+                        </div>
+                        <div class="mb-24">
+                            <div class="mb-8">
+                                <label class="primary_heading">PixelYourSite identity data consent category:</label>
+                            </div>
+                            <?php PYS()->render_text_input(  'gdpr_cookiebot_identity_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
                         </div>
                         <div class="mb-24">
                             <div class="mb-8">
@@ -221,11 +228,17 @@ if ( !defined( 'ABSPATH' ) ) {
                             </div>
                             <?php PYS()->render_text_input(  'gdpr_cookiebot_bing_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
                         </div>
+                        <div class="mb-24">
+                            <div class="mb-8">
+                                <label class="primary_heading">OpenAI consent category:</label>
+                            </div>
+                            <?php PYS()->render_text_input(  'gdpr_cookiebot_openai_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
+                        </div>
                         <div>
                             <div class="mb-8">
-                                <label class="primary_heading">Tiktok consent category:</label>
+                                <label class="primary_heading">Reddit consent category:</label>
                             </div>
-                            <?php PYS()->render_text_input(  'gdpr_cookiebot_tiktok_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
+                            <?php PYS()->render_text_input(  'gdpr_cookiebot_reddit_consent_category', 'Enter consent category', !isCookiebotPluginActivated(), false, false, 'medium' ); ?>
                         </div>
                     </div>
                 </div>
@@ -275,6 +288,18 @@ if ( !defined( 'ABSPATH' ) ) {
                         <div class="d-flex align-items-center mb-24">
                             <?php PYS()->render_switcher_input( 'gdpr_cookie_law_info_integration_enabled', false, !isCookieLawInfoPluginActivated() ); ?>
                             <h4 class="switcher-label secondary_heading">CookieYes integration</h4>
+                        </div>
+                        <div>
+                            <div class="mb-8">
+                                <label class="primary_heading">PixelYourSite cookies category:</label>
+                            </div>
+                            <?php PYS()->render_select_input( 'gdpr_cookie_law_info_pys_cookies_category', array( 'necessary' => 'necessary', 'functional' => 'functional', 'analytics' => 'analytics', 'performance' => 'performance', 'advertisement' => 'advertisement' ), !isCookieLawInfoPluginActivated() ); ?>
+                        </div>
+                        <div class="mt-24">
+                            <div class="mb-8">
+                                <label class="primary_heading">PixelYourSite identity data category:</label>
+                            </div>
+                            <?php PYS()->render_select_input( 'gdpr_cookie_law_info_identity_category', array( 'necessary' => 'necessary', 'functional' => 'functional', 'analytics' => 'analytics', 'performance' => 'performance', 'advertisement' => 'advertisement' ), !isCookieLawInfoPluginActivated() ); ?>
                         </div>
                     </div>
                 </div>
@@ -331,6 +356,7 @@ if ( !defined( 'ABSPATH' ) ) {
                     <span class="event-parameter-list">pys_disable_analytics_by_gdpr</span>, <span class="event-parameter-list">pys_disable_tiktok_by_gdpr</span>, <span class="event-parameter-list">pys_disable_google_ads_by_gdpr</span>,
                     <span class="event-parameter-list">pys_disable_pinterest_by_gdpr</span>, <span class="event-parameter-list">pys_disable_bing_by_gdpr</span> or <span class="event-parameter-list">pys_disable_reddit_by_gdpr</span>.
                 </p>
+                <p><span class="event-parameter-list">pys_disable_identity_by_gdpr</span> disables PixelYourSite identity data (form data, external ID cookie). <span class="event-parameter-list">pys_disable_analytics_by_gdpr</span> also covers Google Tag Manager.</p>
                 <p>First filter will disable all pixels, other can be used to disable particular pixel.
                     Simply pass <span class="event-parameter-list">TRUE</span> value to disable a pixel.
                 </p>

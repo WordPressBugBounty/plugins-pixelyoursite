@@ -155,6 +155,19 @@ class SiteProfileConfig {
     }
 
     /**
+     * Whether a core option belongs to the Automatic Events block of a profile.
+     * The exporter fills that block by this rule, and the importer accepts
+     * nothing else from it.
+     *
+     * @param string $option_key Option field key.
+     *
+     * @return bool
+     */
+    public static function isAutomaticEventKey( $option_key ): bool {
+        return strpos( (string) $option_key, 'automatic_event' ) === 0;
+    }
+
+    /**
      * Return the exact-match excluded keys for a single module.
      *
      * @param string $module_slug

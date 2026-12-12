@@ -3,8 +3,8 @@ Contributors: PixelYourSite
 Tags: Meta Pixel, Meta Conversion API, Google Analytics 4, Google Tag Manager, OpenAI
 Requires at least: 3.0.1
 Requires PHP: 5.4
-Tested up to: 7.1
-Stable tag: 11.4.8
+Tested up to: 7.2
+Stable tag: 11.4.9
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -324,6 +324,19 @@ NO, absolutely not! We don't track any type of data about your website. We simpl
 
 
 == Changelog ==
+
+= PixelYourSite 11.4.9 =
+
+12 December 2026
+
+* New: Meta "Sensitive Data" protection. Choose which parameters are removed from Meta events, and optionally disable tracking on search pages. Existing sites get the new default parameters added automatically on update.
+* New: Form tracking for Kadence Forms, MailPoet, MC4WP (Mailchimp for WordPress), MetForm and SureForms.
+* New: Search pages now send the page title "Search" and post type "search" as event parameters.
+* New: Option to use the parent product SKU as the product group ID for Meta on WooCommerce variable products.
+* Improvement: The WP Consent API is now supported as a consent source, and Meta consent is revoked when a visitor withdraws it.
+* Improvement: FastPixel is added to the list of bots excluded from tracking.
+* Improvement: Security hardening of the Site Profile import.
+* Fix: Consent changes made in WebToffee (accept or withdraw) now apply immediately, without a page reload.
 
 = PixelYourSite 11.4.8 =
 

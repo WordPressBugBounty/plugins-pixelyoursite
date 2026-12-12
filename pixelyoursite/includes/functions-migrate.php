@@ -91,6 +91,8 @@ class FunctionsMigrate {
         $pys_free_version = get_option( 'pys_core_free_version', false );
 
         $migrations = [
+            // Must not be higher than the release version: the runner compares with '<', so a higher key reruns on every admin page load.
+            '11.4.9' => [ $this, 'migrate_11_4_9' ],
             '11.4.7' => [ $this, 'migrate_11_4_7' ],
             '11.4.4' => [ $this, 'migrate_11_4_4' ],
             '11.4.3' => [ $this, 'migrate_11_4_3' ],
@@ -132,29 +134,7 @@ class FunctionsMigrate {
      * @return array|null null when this install has never stored core options.
      */
     private function getStoredCoreOptions() {
-
-        global $wpdb;
-
-        $table = Settings::storage_table();
-
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table ) {
-
-            $row = $wpdb->get_row(
-                $wpdb->prepare( "SELECT option_value FROM $table WHERE option_name = %s LIMIT 1", 'pys_core' ),
-                ARRAY_A
-            );
-
-            if ( $row ) {
-                $val = maybe_unserialize( $row['option_value'] );
-                if ( is_array( $val ) ) {
-                    return $val;
-                }
-            }
-        }
-
-        $legacy = get_option( 'pys_core', null );
-
-        return is_array( $legacy ) ? $legacy : null;
+        return $this->getStoredGroupOptions( 'pys_core' );
     }
 
     /**
@@ -396,6 +376,112 @@ class FunctionsMigrate {
             );
         }
     }
+    /**
+     * Raw stored options of an options group (for example 'pys_facebook'),
+     * before defaults are merged over them. Null when nothing is stored.
+     *
+     * @param string $option_name
+     * @return array|null
+     */
+    private function getStoredGroupOptions( $option_name ) {
+
+        global $wpdb;
+
+        $table = Settings::storage_table();
+
+        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table ) {
+
+            $row = $wpdb->get_row(
+                $wpdb->prepare( "SELECT option_value FROM $table WHERE option_name = %s LIMIT 1", $option_name ),
+                ARRAY_A
+            );
+
+            if ( $row ) {
+                $val = maybe_unserialize( $row['option_value'] );
+                if ( is_array( $val ) ) {
+                    return $val;
+                }
+            }
+        }
+
+        $legacy = get_option( $option_name, null );
+
+        return is_array( $legacy ) ? $legacy : null;
+    }
+
+    /**
+     * Existing Cookiebot / CookieYes sites keep the old cookie behaviour.
+     *
+     * The new options "PixelYourSite cookies" default to the category that is
+     * always allowed, so session, landing page, traffic source and UTM cookies
+     * are written before consent. The owner of an existing integration did not
+     * choose that: the old rule waited for statistics or marketing on Cookiebot
+     * and for analytics on CookieYes. One field cannot express "or", so
+     * statistics (Cookiebot) and analytics (CookieYes) are stored. A new
+     * install (nothing stored) keeps the defaults.
+     */
+    protected function migrate_11_4_9_pys_cookies_category() {
+
+        $stored = $this->getStoredCoreOptions();
+
+        if ( null === $stored ) {
+            return; // new install: the defaults apply
+        }
+
+        $values = array();
+
+        if ( ! empty( $stored['gdpr_cookiebot_integration_enabled'] ) ) {
+            $values['gdpr_cookiebot_pys_cookies_consent_category'] = 'statistics';
+        }
+
+        if ( ! empty( $stored['gdpr_cookie_law_info_integration_enabled'] ) ) {
+            $values['gdpr_cookie_law_info_pys_cookies_category'] = 'analytics';
+        }
+
+        if ( empty( $values ) ) {
+            return;
+        }
+
+        // Runs on admin_init 5: the core definitions exist (init 9), so this write is live, as in migrate_11_4_7().
+        PYS()->updateOptions( $values );
+    }
+
+    /**
+     * Meta "Medical Content" becomes "Sensitive Data" (option keys unchanged),
+     * same rules as PixelYourSite Pro:
+     * - content_ids, content_type and contents can no longer be removed: they
+     *   leave every stored selection;
+     * - option on: only the default keys that are new in this version are
+     *   added; a key of the old list the owner left unselected stays unselected;
+     * - option off and the selection is still a shipped default: it becomes the
+     *   new default; an edited selection is kept.
+     * "Don't track search pages" stays off everywhere (new key, default false).
+     * Runs once, by version: the key equals the release that ships it.
+     * Also seeds the cookie categories of existing Cookiebot / CookieYes sites.
+     */
+    protected function migrate_11_4_9() {
+
+        // First, so the early return below cannot skip it.
+        $this->migrate_11_4_9_pys_cookies_category();
+
+        $stored = $this->getStoredGroupOptions( 'pys_facebook' );
+
+        if ( null === $stored || ! array_key_exists( 'do_not_track_medical_param', $stored ) ) {
+            return; // nothing stored: the new defaults apply
+        }
+
+        $selection = SensitiveData::cleanSelection( $stored['do_not_track_medical_param'] );
+
+        if ( ! empty( $stored['enabled_medical'] ) ) {
+            $selection = array_values( array_unique( array_merge( $selection, SensitiveData::newDefaultKeys() ) ) );
+        } elseif ( SensitiveData::isLegacyDefault( $stored['do_not_track_medical_param'] ) ) {
+            $selection = SensitiveData::DEFAULT_SELECTION;
+        }
+
+        // The multi-select always stores an empty first entry (its hidden field).
+        Facebook()->updateOptions( array( 'do_not_track_medical_param' => array_merge( array( '' ), $selection ) ) );
+    }
+
     protected function migrate_10_1_1_1()
     {
         if (!in_array('category_name', Facebook()->getOption('do_not_track_medical_param'))) {

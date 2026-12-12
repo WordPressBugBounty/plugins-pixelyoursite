@@ -489,6 +489,67 @@ abstract class Settings {
 	}
 
 	/**
+	* Clean a value that did not come from the settings form (a Site Profile
+	* import) with the sanitizer the form uses for that field, so a profile can
+	* store nothing the settings pages would not.
+	*
+	* Two differences from a form save, both on purpose:
+	* - a value of the wrong shape (a list for a single-value field, or the
+	*   reverse) is refused instead of being coerced;
+	* - plain list fields are cleaned item by item and keep every position,
+	*   empty and repeated items included: pixel data lives in index-aligned lists.
+	*
+	* @param string $key   Option key.
+	* @param mixed  $value Value as decoded from the profile (not slashed).
+	*
+	* @return mixed The clean value, or null when the value must not be written.
+	*/
+	public function sanitizeImportedValue( $key, $value ) {
+
+		if ( $value === null || ! isset( $this->options[ $key ] ) ) {
+			return null;
+		}
+
+		$type       = $this->options[ $key ];
+		$has_filter = has_filter( "{$this->option_key}_settings_sanitize_{$key}_field" );
+		$has_method = is_callable( array( $this, 'sanitize_' . $type . '_field' ) );
+		$is_list    = in_array( $type, array( 'array', 'array_v', 'array_textarea', 'revert_array', 'multi_select', 'tag_select' ), true );
+		$is_single  = ! $has_method || in_array( $type, array( 'checkbox', 'number', 'radio', 'select', 'text', 'textarea' ), true );
+
+		if ( $is_list ) {
+			// a site that never saved the field exports '' for an empty list
+			if ( $value === '' ) {
+				$value = array();
+			}
+			if ( ! is_array( $value ) ) {
+				return null;
+			}
+			// a form posts one level of plain values
+			foreach ( $value as $index => $item ) {
+				if ( ! is_scalar( $item ) ) {
+					$value[ $index ] = '';
+				}
+			}
+		} elseif ( $is_single && ! is_scalar( $value ) ) {
+			return null;
+		}
+
+		if ( ! $has_filter && in_array( $type, array( 'array', 'array_v' ), true ) ) {
+			foreach ( $value as $index => $item ) {
+				$value[ $index ] = $this->sanitize_text_field( wp_slash( (string) $item ) );
+			}
+			return $value;
+		}
+
+		// The text sanitizers unslash, because form data arrives slashed.
+		if ( ! $has_method || in_array( $type, array( 'text', 'textarea', 'radio', 'select', 'array', 'array_v', 'array_textarea', 'revert_array' ), true ) ) {
+			$value = wp_slash( $value );
+		}
+
+		return $this->sanitize_form_field( $key, $value );
+	}
+
+	/**
 	 * Output text input
 	 *
 	 * @param        $key

@@ -541,12 +541,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
                             <div>
                                 <p class="primary-heading-color">
-                                    <span class="primary-text-color primary_heading">Beta version:</span>
-                                    This feature is now in Beta and can change in the future.
-                                </p>
-                            </div>
-                            <div>
-                                <p class="primary-heading-color">
                                     <span class="primary-text-color primary_heading">Important:</span>
                                     <?php _e( 'Don\'t use GTM and our native integrations for the same tag/pixel ID. A pixel installed with the native integration must not be installed with GTM.', 'pys' ); ?>
                                 </p>
@@ -1191,15 +1185,14 @@ if ( ! defined( 'ABSPATH' ) ) {
                                     enableEventForEachPixel( 'automatic_event_form', true, true, true, true, true, true, true );
                                     ?>
 
-                                    <p>The Form event will fire when a form is successfully submitted for the following
-                                        plugins: Contact Form 7, Forminator, WP Forms, WS Forms, Formidable Pro, Ninja Forms,
-                                        and Fluent Forms. For forms added by different means, we will fire the event when the
-                                        submit button is clicked. Watch <a href="https://www.youtube.com/watch?v=c4Hrb8WK5bw"
-                                                                           target="_blank" class="link">this video</a> to learn
-                                        more.
-                                    </p>
+                                    <p><?php esc_html_e( 'For these plugins the Form event fires when the plugin confirms a successful submission, so a rejected form fires nothing: Contact Form 7, Forminator, WP Forms, Formidable Pro (AJAX forms), Ninja Forms, Fluent Forms, Mailchimp for WordPress (forms without a redirect), SureForms, MetForm, Kadence Advanced Forms and MailPoet.', 'pys' ); ?></p>
 
-                                    <p>Fires when the website visitor clicks form submit buttons.</p>
+                                    <p><?php if ( apply_filters( 'pys_form_event_factory', array() ) ) {
+                                            esc_html_e( 'Other forms fire the event when the visitor clicks the submit button, unless "Fire the event only for the supported plugins" is enabled below.', 'pys' );
+                                        } else {
+                                            esc_html_e( 'Other forms fire the event when the visitor clicks the submit button.', 'pys' );
+                                        } ?>
+                                        <?php printf( esc_html__( 'Watch %1$sthis video%2$s to learn more.', 'pys' ), '<a href="https://www.youtube.com/watch?v=c4Hrb8WK5bw" target="_blank" class="link">', '</a>' ); ?></p>
 
                                     <?php
                                     $eventsFormFactory = apply_filters( "pys_form_event_factory", [] );
@@ -1209,7 +1202,7 @@ if ( ! defined( 'ABSPATH' ) ) {
                                             foreach ( $eventsFormFactory as $activeFormPlugin ) : ?>
                                                 <p class="primary-heading-color detecting-form-description">
                                                     <span class="primary-text-color primary_heading"><?php echo $activeFormPlugin->getName(); ?> detected</span>
-                                                    - we will fire the Form event for each successfully submitted form.
+                                                    - the Form event fires when the plugin confirms the submission.
                                                 </p>
 
                                             <?php endforeach; ?>

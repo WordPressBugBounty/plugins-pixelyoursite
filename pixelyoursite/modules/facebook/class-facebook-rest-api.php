@@ -100,7 +100,7 @@ class Facebook_REST_API {
             $event = 'CompleteRegistration';
         }
 
-        return $this->data_to_single_event(
+        $singleEvent = $this->data_to_single_event(
             $event,
             $request->get_param( 'data' ),
             $request->get_param( 'eventID' ),
@@ -111,6 +111,15 @@ class Facebook_REST_API {
             $event_source_url,
             sanitize_key( (string) $request->get_param( 'event_slug' ) )
         );
+
+        // Meta "Sensitive Data", "Don't track search pages": an event sent from a
+        // search page is dropped in send_prepared(); order events always go.
+        $order_event = ! empty( $request->get_param( 'woo_order' ) ) || ! empty( $request->get_param( 'edd_order' ) );
+        if ( SensitiveData::restEventFromSearchPage( (string) $event_source_url, $order_event ) ) {
+            $singleEvent->addPayload( array( 'sensitive_search_page' => true ) );
+        }
+
+        return $singleEvent;
     }
 
     /**
@@ -147,6 +156,12 @@ class Facebook_REST_API {
      * @return void
      */
     public function send_prepared( array $events ) {
+        $events = array_values( array_filter( $events, function ( $event ) {
+            return ! ( $event instanceof SingleEvent && $event->getPayloadValue( 'sensitive_search_page' ) );
+        } ) );
+        if ( empty( $events ) ) {
+            return;
+        }
         FacebookServer()->sendEventsNow( $events );
     }
 

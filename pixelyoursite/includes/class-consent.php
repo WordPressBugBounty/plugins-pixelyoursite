@@ -12,6 +12,7 @@ class Consent {
 	private string $consentKey    = "pys_consent";
 	private bool   $consentLoaded = false;
 	private ?bool  $consentPlugin = null;
+	private array  $cookieConsent = array();
 
 	private array $consentData = array(
 		'facebook'   => true,
@@ -21,6 +22,10 @@ class Consent {
 		'gtm'        => true,
 		'reddit'     => true,
 		'openai'     => true,
+		// PixelYourSite's own data (047): attribution cookies, and identity data
+		// (form data, external ID).
+		'pys_cookies' => true,
+		'identity'    => true,
 	);
 
 	public static function instance(): Consent {
@@ -48,28 +53,56 @@ class Consent {
 		if ( $this->cookieYesActive() ) {
 
 			// CookieYes writes its own cookie from JS; it is the source of truth.
-			$this->consentData = $this->readCookieYesConsent();
-			$has_cookie        = true;
+			$this->consentData   = $this->readCookieYesConsent();
+			$this->cookieConsent = $this->consentData;
+			$has_cookie          = true;
 
 		} elseif ( null !== ( $cookie_notice = $this->readCookieNoticeConsent() ) ) {
 
 			// Cookie Notice keeps the answer in its own cookie; pys_consent may be missing.
-			$this->consentData = array_fill_keys( array_keys( $this->consentData ), $cookie_notice );
-			$has_cookie        = true;
+			$this->consentData   = array_fill_keys( array_keys( $this->consentData ), $cookie_notice );
+			$this->cookieConsent = $this->consentData;
+			$has_cookie          = true;
 
-		} elseif ( isset( $_COOKIE[ $this->consentKey ] ) && !empty( $_COOKIE[ $this->consentKey ] ) ) {
+		} elseif ( $this->consentPluginActive() ) {
 
-			$consent = json_decode( base64_decode( sanitize_text_field( $_COOKIE[ $this->consentKey ] ) ), true );
+			// The pys_consent record belongs to a known consent plugin. A site that
+			// answers only through the filters has no such record to read.
+			if ( isset( $_COOKIE[ $this->consentKey ] ) && !empty( $_COOKIE[ $this->consentKey ] ) ) {
 
-			if ( !empty( $consent ) ) {
-				$this->consentData = $consent;
-				$has_cookie        = true;
+				$consent = json_decode( base64_decode( sanitize_text_field( $_COOKIE[ $this->consentKey ] ) ), true );
+
+				if ( !empty( $consent ) ) {
+					$this->consentData   = $consent;
+					$this->cookieConsent = $consent;
+					$has_cookie          = true;
+				} else {
+					$this->disableAllPixels();
+				}
+
 			} else {
 				$this->disableAllPixels();
 			}
 
-		} else {
-			$this->disableAllPixels();
+		} elseif ( WpConsentApi::isActive() ) {
+
+			// The WP Consent API (047): read live from the visitor's cookies on
+			// every request; the filters below still apply on top.
+			$this->consentData   = WpConsentApi::values( array_keys( $this->consentData ) );
+			$this->cookieConsent = array();
+			$has_cookie          = true;
+		}
+
+		// A record saved by an older version has no entry for identity data:
+		// Free has no ad click IDs, so it takes Meta's answer from the same record
+		// (identity data defaults to marketing, like Meta).
+		if ( $has_cookie && !empty( $this->cookieConsent ) && !array_key_exists( 'identity', $this->cookieConsent ) ) {
+			$derived = (bool) ( $this->cookieConsent[ 'facebook' ] ?? false );
+			$this->consentData[ 'identity' ]   = $derived;
+			$this->cookieConsent[ 'identity' ] = $derived;
+		}
+		if ( $has_cookie && !empty( $this->cookieConsent ) && !array_key_exists( 'pys_cookies', $this->cookieConsent ) ) {
+			$this->consentData[ 'pys_cookies' ] = true; // only the browser writes them; it reads the banner live
 		}
 
 		$this->consentLoaded = (bool) did_action( 'plugins_loaded' );
@@ -86,6 +119,55 @@ class Consent {
 		$this->applyGdprFilter( array( 'bing' ), 'pys_disable_bing_by_gdpr', $has_cookie );
 		$this->applyGdprFilter( array( 'reddit' ), 'pys_disable_reddit_by_gdpr', $has_cookie );
 		$this->applyGdprFilter( array( 'openai' ), 'pys_disable_openai_by_gdpr', $has_cookie );
+		$this->applyGdprFilter( array( 'identity' ), 'pys_disable_identity_by_gdpr', $has_cookie );
+
+		// Identity data has no filter of its own in most consent plugins.
+		if ( $this->consentPluginActive() && !has_filter( 'pys_disable_identity_by_gdpr' ) ) {
+			if ( isConsentMagicPluginActivated() && PYS()->getOption( 'consent_magic_integration_enabled' ) ) {
+				// ConsentMagic: follows its Meta category (no Meta filter: CM does not gate Meta).
+				$this->consentData[ 'identity' ] = has_filter( 'pys_disable_facebook_by_gdpr' )
+					? !apply_filters( 'pys_disable_facebook_by_gdpr', false )
+					: true;
+			} elseif ( !$has_cookie && $this->pixelFiltersHooked() ) {
+				$this->consentData[ 'identity' ] = false;
+			}
+		}
+	}
+
+	/**
+	 * Whether a consent plugin answers through the per-pixel filters.
+	 *
+	 * @return bool
+	 */
+	private function pixelFiltersHooked(): bool {
+
+		$filters = array(
+			'pys_disable_facebook_by_gdpr',
+			'pys_disable_analytics_by_gdpr',
+			'pys_disable_pinterest_by_gdpr',
+			'pys_disable_bing_by_gdpr',
+			'pys_disable_reddit_by_gdpr',
+			'pys_disable_openai_by_gdpr',
+		);
+
+		foreach ( $filters as $filter ) {
+			if ( has_filter( $filter ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a site without a supported consent plugin answers through the
+	 * GDPR filters, the same ones the browser reads (Borlabs Cookie, a snippet
+	 * in the theme). The server sends must obey them like the browser pixel does.
+	 *
+	 * @return bool
+	 */
+	private function gdprFiltersHooked(): bool {
+		return has_filter( 'pys_disable_by_gdpr' ) || has_filter( 'pys_disable_identity_by_gdpr' ) || $this->pixelFiltersHooked();
 	}
 
 	/**
@@ -154,6 +236,12 @@ class Consent {
 	 * @return string
 	 */
 	private function cookieYesCategory( string $slug ): string {
+		if ( 'identity' === $slug ) {
+			return (string) ( PYS()->getOption( 'gdpr_cookie_law_info_identity_category' ) ?: 'advertisement' );
+		}
+		if ( 'pys_cookies' === $slug ) {
+			return (string) ( PYS()->getOption( 'gdpr_cookie_law_info_pys_cookies_category' ) ?: 'necessary' );
+		}
 		return in_array( $slug, array( 'analytics', 'ga', 'gtm' ), true ) ? 'analytics' : 'advertisement';
 	}
 
@@ -189,7 +277,8 @@ class Consent {
 
 		foreach ( array_keys( $this->consentData ) as $slug ) {
 			$category         = $this->cookieYesCategory( $slug );
-			$consent[ $slug ] = isset( $categories[ $category ] ) && 'yes' === $categories[ $category ];
+			// "necessary" is always granted, written or not.
+			$consent[ $slug ] = 'necessary' === $category || ( isset( $categories[ $category ] ) && 'yes' === $categories[ $category ] );
 		}
 
 		return $consent;
@@ -243,6 +332,11 @@ class Consent {
 				break;
 
 			case 'ga':
+				if ( WpConsentApi::isActive() && WpConsentApi::limitedMode() ) {
+					$restricted = true; // Google Consent Mode, advanced, on the WP Consent API card
+					break;
+				}
+				// no break
 			case 'gtm':
 			case 'google_ads':
 				$restricted = has_filter( 'cm_google_consent_mode' )
@@ -254,7 +348,8 @@ class Consent {
 
 			case 'bing':
 				$restricted = has_filter( 'cm_bing_consent_mode' )
-					|| has_filter( 'pys_bing_ad_storage_mode' );
+					|| has_filter( 'pys_bing_ad_storage_mode' )
+					|| ( WpConsentApi::isActive() && WpConsentApi::limitedMode() && WpConsentApi::bingSupportsApi() );
 				break;
 
 			default:
@@ -274,9 +369,72 @@ class Consent {
 		return $this->checkConsent( $pixel ) || $this->firesInRestrictedMode( $pixel );
 	}
 
+	/**
+	 * Consent that a real answer stands behind (047; storing identity data needs it).
+	 *
+	 * @param string $pixel Pixel slug.
+	 * @return bool
+	 */
+	public function hasExplicitConsent( $pixel ): bool {
+
+		if ( !$this->checkConsent( $pixel ) ) {
+			return false;
+		}
+
+		if ( has_filter( 'pys_check_consent_by_gdpr' ) || has_filter( "pys_disable_{$pixel}_by_gdpr" ) ) {
+			$explicit = true;
+		} elseif ( WpConsentApi::isActive() ) {
+			$explicit = WpConsentApi::explicit( $pixel );
+		} elseif ( !$this->consentPluginActive() ) {
+			$explicit = true;
+		} elseif ( 'identity' === $pixel && isConsentMagicPluginActivated() && PYS()->getOption( 'consent_magic_integration_enabled' ) ) {
+			$explicit = true; // answered from the ConsentMagic configuration (the Meta category)
+		} else {
+			$explicit = isset( $this->cookieConsent[ $pixel ] ) && true === $this->cookieConsent[ $pixel ];
+		}
+
+		return (bool) apply_filters( 'pys_explicit_consent', $explicit, $pixel );
+	}
+
+	/**
+	 * Does anything on the site decide consent: a consent plugin, the filters or the WP Consent API?
+	 */
+	public function isManaged(): bool {
+		return $this->consentPluginActive() || $this->gdprFiltersHooked() || WpConsentApi::isActive();
+	}
+
+	/**
+	 * Can the browser refuse identity data on this site, i.e. can public.js's
+	 * Utils.externalIdConsentGiven() be false? Narrower than isManaged(): a consent
+	 * plugin whose PixelYourSite integration is off, or a pixel-only filter, never
+	 * blocks the identity there. Site-level checks only, so it is the same for
+	 * every visitor (page cache).
+	 */
+	public function browserGatesIdentity(): bool {
+		return WpConsentApi::isActive()
+			|| has_filter( 'pys_disable_by_gdpr' )
+			|| has_filter( 'pys_disable_identity_by_gdpr' )
+			|| ( isCookiebotPluginActivated() && PYS()->getOption( 'gdpr_cookiebot_integration_enabled' ) )
+			|| ( isCookieNoticePluginActivated() && PYS()->getOption( 'gdpr_cookie_notice_integration_enabled' ) )
+			|| ( isRealCookieBannerPluginActivated() && PYS()->getOption( 'gdpr_real_cookie_banner_integration_enabled' ) )
+			|| ( isConsentMagicPluginActivated() && PYS()->getOption( 'consent_magic_integration_enabled' ) )
+			|| ( isCookieLawInfoPluginActivated() && PYS()->getOption( 'gdpr_cookie_law_info_integration_enabled' ) );
+	}
+
+	public function sourceName(): string {
+		if ( WpConsentApi::isActive() ) {
+			return 'WP Consent API';
+		}
+		$dedicated = WpConsentApi::dedicatedPlugin();
+		if ( '' !== $dedicated ) {
+			return $dedicated;
+		}
+		return $this->gdprFiltersHooked() ? 'filters' : '';
+	}
+
 	public function checkConsent( $pixel ): bool {
 
-		if ( $this->consentPluginActive() ) {
+		if ( $this->isManaged() ) {
 			$this->loadConsent();
 		}
 

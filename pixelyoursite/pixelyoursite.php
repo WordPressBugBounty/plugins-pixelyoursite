@@ -4,7 +4,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly.
 }
 
-define( 'PYS_FREE_VERSION', '11.4.8' );
+define( 'PYS_FREE_VERSION', '11.4.9' );
 define( 'PYS_FREE_PINTEREST_MIN_VERSION', '6.2.7' );
 define( 'PYS_FREE_BING_MIN_VERSION', '4.2.0' );
 define( 'PYS_FREE_REDDIT_MIN_VERSION', '1.1.0' );
@@ -56,12 +56,15 @@ require_once PYS_FREE_PATH.'/includes/functions-cookie-domain.php';
 require_once PYS_FREE_PATH.'/includes/functions-fb-cookies.php';
 require_once PYS_FREE_PATH.'/includes/class-param-builder-adapter.php';
 require_once PYS_FREE_PATH.'/includes/functions-migrate.php';
+require_once PYS_FREE_PATH.'/includes/class-sensitive-data.php';
 require_once PYS_FREE_PATH.'/includes/class-fixed-notices.php';
 require_once PYS_FREE_PATH.'/includes/class-optin-notices.php';
 require_once PYS_FREE_PATH.'/includes/class-pixel.php';
 require_once PYS_FREE_PATH.'/includes/class-settings.php';
 require_once PYS_FREE_PATH.'/includes/class-plugin.php';
 require_once PYS_FREE_PATH.'/includes/class-consent.php';
+require_once PYS_FREE_PATH.'/includes/class-wp-consent-api.php';
+add_action( 'plugins_loaded', array( '\\PixelYourSite\\WpConsentApi', 'register' ), 15 );
 
 require_once PYS_FREE_PATH.'/includes/class-events-manager-ajax_hook.php';
 require_once PYS_FREE_PATH.'/includes/class-pys.php';
@@ -130,6 +133,12 @@ require_once PYS_FREE_PATH.'/includes/formEvents/NinjaForm/class-formEvent-Ninja
 require_once PYS_FREE_PATH.'/includes/formEvents/FluentForm/class-formEvent-FluentForm.php';
 require_once PYS_FREE_PATH.'/includes/formEvents/WSForm/class-formEvent-WSForm.php';
 require_once PYS_FREE_PATH.'/includes/formEvents/ElementorForm/ElementorForm.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/FormListCache.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/Mc4wp/class-formEvent-Mc4wp.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/SureForms/class-formEvent-SureForms.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/MetForm/class-formEvent-MetForm.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/KadenceForms/class-formEvent-KadenceForms.php';
+require_once PYS_FREE_PATH.'/includes/formEvents/MailPoet/class-formEvent-MailPoet.php';
 // here we go...
 PixelYourSite\PYS();
 

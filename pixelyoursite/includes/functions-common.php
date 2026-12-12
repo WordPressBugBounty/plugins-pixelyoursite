@@ -2096,6 +2096,12 @@ function getStandardParams( $post_id = null ) {
             $params['post_type']  = $queried_post->post_type;
             $params['post_id']    = $queried_post->ID;
         }
+    } elseif ( is_search() ) {
+        // Search results are not a post: checked first, because the global $post
+        // is the first result here and ?s= can be combined with post_type / cat.
+        $params['page_title'] = 'Search';
+        $params['post_type']  = 'search';
+
     } elseif(is_singular( 'post' )) {
         $params['page_title'] = $post->post_title;
         $params['post_id']   = $post->ID;
@@ -2470,6 +2476,12 @@ function pys_set_advanced_form_data_cookie( $userData ) {
 		return;
 	}
 
+	// Identity data (047): stored only with an explicit answer for it (opt-out:
+	// not refused). With no consent solution the answer is always yes.
+	if ( ! Consent()->hasExplicitConsent( 'identity' ) ) {
+		return;
+	}
+
 	$domain = pys_cookie_domain();
 	$secure = pys_is_request_secure();
 
@@ -2558,24 +2570,14 @@ function get_persistence_user_data( $em, $fn, $ln, $tel ) {
 	);
 }
 
+/**
+ * Parameters the Meta "Sensitive Data" option can remove (Meta settings page).
+ * Never contains SensitiveData::PROTECTED_PARAMS.
+ *
+ * @return array key => label
+ */
 function getAllMetaEventParamName(){
-    $metaEventParamName = array(
-        'event_url'=>'Event URL',
-        'landing_page'=>'Landing Page URL',
-        'post_id'=>'Post ID',
-        'post_title'=>'Post Title',
-        'post_type'=>'Post Type',
-        'page_title' => 'Page Title',
-        'content_name'=>'Content Name',
-        'content_type'=>'Content Type',
-        'categories'=>'Categories',
-        'category_name'=>'Category Name',
-        'tags'=>'Tags',
-        'user_role'=>'User Role',
-        'plugin'=>'Plugin',
-    );
-
-    return $metaEventParamName;
+    return SensitiveData::parameterLabels();
 }
 
 

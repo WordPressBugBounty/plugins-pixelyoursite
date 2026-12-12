@@ -43,7 +43,18 @@ class GTM extends Settings implements Pixel {
         } );
 
         add_action('init', array($this, 'init'));
+        add_filter( 'pys_gtm_settings_sanitize_gtm_dataLayer_name_field', array( $this, 'sanitize_gtm_dataLayer_name_field' ) );
+    }
 
+    /**
+     * The data layer name is printed into inline scripts, always quoted: keep a plain name, or the default.
+     *
+     * @param mixed $value Submitted name.
+     *
+     * @return string
+     */
+    public function sanitize_gtm_dataLayer_name_field( $value ) {
+        return pys_sanitize_datalayer_name( $value, 'dataLayer', false );
     }
 
     public function init()
@@ -93,7 +104,8 @@ class GTM extends Settings implements Pixel {
             $elementName = 'gtm.'.$this->getOption( 'check_list');
             $element = [];
             $element[$elementName] = array_values($this->getOption( 'check_list_contain'));
-            $_gtm_top_content .= esc_js( $gtm_dataLayer_name ).'.push('.json_encode($element).');';
+            // The name is a setting: print it as a quoted property name, never as a bare identifier.
+            $_gtm_top_content .= 'window["' . esc_js( $gtm_dataLayer_name ) . '"].push('.json_encode($element).');';
         }
 
         // Push the consent default early in <head> so any custom GTM snippet already
@@ -112,6 +124,7 @@ class GTM extends Settings implements Pixel {
         // registered: wp_head runs late enough for every pys_pixel_disabled filter
         // to be in place.
         $is_consent_mode = ( PYS()->getOption( 'google_consent_mode' )
+                || WpConsentApi::isActive()
                 || has_filter( 'cm_google_consent_mode' )
                 || has_filter( 'pys_analytics_storage_mode' )
                 || has_filter( 'pys_ad_storage_mode' )

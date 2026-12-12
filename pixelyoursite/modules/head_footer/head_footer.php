@@ -81,7 +81,8 @@ class HeadFooter extends Settings {
             return;
         }
 
-        if ( ! current_user_can( 'manage_pys' ) && ! current_user_can('unfiltered_html')) {
+        // Both are needed, as for the meta box itself (register_meta_box()).
+        if ( ! current_user_can( 'manage_pys' ) || ! current_user_can('unfiltered_html')) {
             return;
         }
 

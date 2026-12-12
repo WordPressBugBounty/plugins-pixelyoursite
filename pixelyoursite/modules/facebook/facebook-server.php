@@ -93,10 +93,38 @@ class FacebookServer {
     }
 
     /**
+     * "Don't track search pages" (Sensitive Data): events PHP builds during an AJAX
+     * request (add to cart, remove from cart) have no page URL of their own, so the
+     * request's referrer decides. Order events always stay.
+     *
+     * @param array $events
+     * @return array
+     */
+    private function withoutSearchPageEvents( $events ) {
+        if ( ! is_array( $events ) ) {
+            return $events;
+        }
+
+        $kept = array();
+        foreach ( $events as $key => $event ) {
+            $order_event = $event instanceof SingleEvent
+                && ( ! empty( $event->payload['woo_order'] ) || ! empty( $event->payload['edd_order'] ) );
+            if ( $event instanceof SingleEvent && SensitiveData::hookEventFromSearchPage( $order_event ) ) {
+                continue;
+            }
+            $kept[ $key ] = $event;
+        }
+
+        return $kept;
+    }
+
+    /**
      * Send event in shutdown hook (not work in ajax)
      * @param SingleEvent[] $events
      */
     public function sendEventsAsync($events) {
+
+        $events = $this->withoutSearchPageEvents( $events );
 
         $this->snapshotReferrerOnEvents( $events );
 
@@ -120,6 +148,8 @@ class FacebookServer {
      * @param SingleEvent[] $events
      */
     public function sendEventsNow($events) {
+
+        $events = $this->withoutSearchPageEvents( $events );
 
         $this->snapshotReferrerOnEvents( $events );
 
@@ -266,6 +296,13 @@ class FacebookServer {
         if($event == "hCR") $event="CompleteRegistration"; // de mask completer registration event if it was hidden
 
         if ( ! pys_server_event_has_consent( 'facebook', (string) $event ) ) {
+            wp_die();
+            return;
+        }
+
+        // "Don't track search pages" (Sensitive Data): an event from a search page
+        // does not reach Meta. Order events are never blocked.
+        if ( SensitiveData::ajaxEventFromSearchPage( ! empty( $wooOrder ) || ! empty( $eddOrder ) ) ) {
             wp_die();
             return;
         }

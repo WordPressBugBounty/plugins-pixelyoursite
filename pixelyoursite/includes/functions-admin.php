@@ -183,9 +183,9 @@ function renderCollapseTargetAttributes( $key, $settings ) {
 function manageAdminPermissions() {
     global $wp_roles;
 
-    $admin_roles   = (array) PYS()->getOption( 'admin_permissions', array( 'administrator' ) );
-    $reports_roles = (array) PYS()->getOption( 'woo_edd_reports_permissions', array( 'administrator' ) );
-    $export_roles  = (array) PYS()->getOption( 'woo_edd_export_permissions', array( 'administrator' ) );
+    $admin_roles   = normalizePermissionRoles( PYS()->getOption( 'admin_permissions', array( 'administrator' ) ) );
+    $reports_roles = normalizePermissionRoles( PYS()->getOption( 'woo_edd_reports_permissions', array( 'administrator' ) ) );
+    $export_roles  = normalizePermissionRoles( PYS()->getOption( 'woo_edd_export_permissions', array( 'administrator' ) ) );
 
     $capabilities = array(
         'manage_pys'             => $admin_roles,
@@ -198,6 +198,27 @@ function manageAdminPermissions() {
             syncRoleCapability( $role, $capability, in_array( $role, $allowed_roles ) );
         }
     }
+}
+
+/**
+ * Read a stored role list defensively: administrators always keep access,
+ * and a value that is not a list of role slugs counts as "administrators only".
+ * The settings page already saves the lists this way; this covers a value
+ * that reached the database by another road.
+ *
+ * @param mixed $roles Stored option value.
+ *
+ * @return array
+ */
+function normalizePermissionRoles( $roles ) {
+
+    $roles = is_array( $roles ) ? array_values( array_filter( $roles, 'is_string' ) ) : array();
+
+    if ( ! in_array( 'administrator', $roles, true ) ) {
+        $roles[] = 'administrator';
+    }
+
+    return $roles;
 }
 
 /**
@@ -583,6 +604,9 @@ function adminRenderNotices() {
     if ( isCookieLawInfoPluginActivated() && ! PYS()->getOption( 'gdpr_ajax_enabled' ) ) {
         adminGdprAjaxNotEnabledNotice();
     }
+
+    // 047: a banner shares choices through the WP Consent API, the integration is off.
+    WpConsentApi::maybeNotice();
 }
 
 /**
@@ -711,12 +735,13 @@ function adminNoticeDismissHandler() {
         return;
     }
 
-    if ( empty( $_REQUEST['user_id'] ) || empty( $_REQUEST['addon_slug'] ) || empty( $_REQUEST['meta_key'] ) ) {
+    // Only users who see PixelYourSite notices may dismiss them.
+    if ( ! current_user_can( 'manage_pys' ) || empty( $_REQUEST['addon_slug'] ) || empty( $_REQUEST['meta_key'] ) ) {
         return;
     }
 
-    // save time when notice was dismissed
-    $meta_key = 'pys_' . sanitize_text_field( $_REQUEST['addon_slug'] ) . '_' . sanitize_text_field( $_REQUEST['meta_key'] ) . '_dismissed_at';
+    // save time when notice was dismissed (site-wide option in the free plugin)
+    $meta_key = 'pys_' . sanitize_key( wp_unslash( $_REQUEST['addon_slug'] ) ) . '_' . sanitize_key( wp_unslash( $_REQUEST['meta_key'] ) ) . '_dismissed_at';
     update_option( $meta_key, time() );
 
 }

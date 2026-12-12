@@ -13,6 +13,7 @@
   "woo_variable_as_simple": false,
   "woo_content_id": "product_id",
   "woo_content_id_variation_sku": "parent_sku",
+  "woo_content_id_group_parent_sku": false,
   "woo_content_id_prefix": "",
   "woo_content_id_suffix": "",
   "woo_content_id_logic": "default",
@@ -72,5 +73,7 @@
   "disable_noscript": false,
   "first_request_cookies": false,
   "enabled_medical": false,
-  "do_not_track_medical_param": [ "event_url", "post_title", "page_title", "landing_page","content_name", "categories", "category_name", "tags" ]
+  "do_not_track_medical_param": [ "event_url", "landing_page", "page_title", "post_title", "post_category", "download_url", "download_name", "content_name", "categories", "category_name", "tags", "content_category", "search_string", "text" ],
+  "disable_search_pages": false,
+  "sensitive_search_patterns": ""
 }

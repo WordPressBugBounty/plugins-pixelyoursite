@@ -226,7 +226,8 @@ function getFacebookWooProductContentId( $product_id ) {
 
 /**
  * Group ID for a variable product (Meta `product_group` events):
- * the parent's post ID with the Facebook prefix and suffix.
+ * the parent's post ID (or the parent's SKU when "Use the parent SKU for item group
+ * if it exists" is on) with the Facebook prefix and suffix.
  *
  * @param int $product_id Parent or variation post ID.
  *

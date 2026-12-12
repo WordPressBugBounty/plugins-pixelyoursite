@@ -21,6 +21,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  * mechanism authenticated the request before permission_callback runs. No
  * separate nonce check is needed (and nonce alone would not work cross-site).
  *
+ * One part of a profile needs more: Head & Footer scripts are imported and
+ * restored only for a user who may post unfiltered HTML
+ * (SiteProfileImporter::canImportScripts()). For anyone else they are left out
+ * and the response says so.
+ *
  * All work is delegated to the same core classes the admin UI uses
  * (SiteProfileExporter / SiteProfileImporter), so REST and UI stay in lockstep.
  *
@@ -291,6 +296,12 @@ class SiteProfileRestAPI {
 
         $diff = $importer->buildDiff( $plan );
 
+        // The plan asked for Head & Footer scripts and this user may not write them: say they were left out.
+        $scripts_notice = isset( $plan[ SiteProfileImporter::SCRIPTS_MODULE ] ) ? SiteProfileImporter::getScriptsNotice() : '';
+        if ( $scripts_notice !== '' ) {
+            $validation['warnings'][] = $scripts_notice;
+        }
+
         $response = array(
             'valid'      => true,
             'warnings'   => array_values( $validation['warnings'] ),
@@ -394,6 +405,9 @@ class SiteProfileRestAPI {
         // Optional snapshot id; defaults to the most recent snapshot.
         $backup_id = $request->get_param( 'backup_id' );
 
+        // Asked before the restore: the Head & Footer scripts stay as they are for a user who may not write them.
+        $scripts_notice = SiteProfileImporter::restoreLeavesScripts( $backup_id ) ? SiteProfileImporter::getScriptsNotice() : '';
+
         if ( ! SiteProfileImporter::restore( $backup_id ) ) {
             SiteProfileGuard::log( 'restore', 'error', 'unknown backup_id' );
             return new \WP_Error(
@@ -405,9 +419,15 @@ class SiteProfileRestAPI {
 
         SiteProfileGuard::log( 'restore', 'ok', $backup_id ? (string) $backup_id : 'latest' );
 
-        return rest_ensure_response( array(
+        $response = array(
             'restored' => true,
             'backups'  => SiteProfileImporter::getBackups(),
-        ) );
+        );
+        if ( $scripts_notice !== '' ) {
+            $response['skipped']  = array( SiteProfileImporter::SCRIPTS_MODULE );
+            $response['warnings'] = array( $scripts_notice );
+        }
+
+        return rest_ensure_response( $response );
     }
 }

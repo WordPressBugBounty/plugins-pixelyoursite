@@ -183,10 +183,22 @@ class EventsManager {
 	 *
 	 * Inline-script rules: no `<`/`&`, and no "fbq"/"pysOptions" substrings,
 	 * which Consent Magic's script blocker parks.
+	 *
+	 * Not printed where the browser can refuse identity data (the WP Consent API,
+	 * an identity or catch-all GDPR filter, or a consent plugin with its PixelYourSite
+	 * integration on): the external ID is requested only when PixelYourSite may
+	 * store it, and this snippet runs before any consent is known. public.js then
+	 * makes the request itself once it knows the answer. A site where the browser
+	 * never refuses keeps the head start. browserGatesIdentity() is the same for
+	 * every visitor, so the page stays cache-safe.
 	 */
 	public function outputPbidPrefetch() {
 
 		if ( ! self::isTrackExternalId() || ! Facebook()->enabled() ) {
+			return;
+		}
+
+		if ( Consent()->browserGatesIdentity() ) {
 			return;
 		}
 
@@ -219,6 +231,10 @@ class EventsManager {
 			/** @var Pixel|Settings $pixel */
 
 		    if ( $pixel->configured() ) {
+			    // "Don't track search pages" (Sensitive Data): no Meta pixel on this page.
+			    if ( 'facebook' === $pixel->getSlug() && SensitiveData::blocksCurrentRequest() ) {
+				    continue;
+			    }
 			    $data[ $pixel->getSlug() ] = $pixel->getPixelOptions();
 		    }
 
@@ -228,7 +244,8 @@ class EventsManager {
 		$pys_ad_storage_mode = has_filter( 'pys_ad_storage_mode' );
 		$pys_ad_user_data_mode = has_filter( 'pys_ad_user_data_mode' );
 		$pys_ad_personalization_mode = has_filter( 'pys_ad_personalization_mode' );
-		$google_consent_mode = ( has_filter( 'cm_google_consent_mode' ) || $pys_analytics_storage_mode || $pys_ad_storage_mode || $pys_ad_user_data_mode || $pys_ad_personalization_mode ) ? true : PYS()->getOption( 'google_consent_mode' );
+		$wca = WpConsentApi::isActive();
+		$google_consent_mode = ( $wca || has_filter( 'cm_google_consent_mode' ) || $pys_analytics_storage_mode || $pys_ad_storage_mode || $pys_ad_user_data_mode || $pys_ad_personalization_mode ) ? true : PYS()->getOption( 'google_consent_mode' );
 
 		$options = array(
 			'debug'                            => PYS()->getOption( 'debug_enabled' ),
@@ -268,6 +285,7 @@ class EventsManager {
 			'bing_disabled_by_api'       => apply_filters( 'pys_disable_bing_by_gdpr', false ),
 			'reddit_disabled_by_api'     => apply_filters( 'pys_disable_reddit_by_gdpr', false ),
 			'openai_disabled_by_api'     => apply_filters( 'pys_disable_openai_by_gdpr', false ),
+			'identity_disabled_by_api'   => apply_filters( 'pys_disable_identity_by_gdpr', false ),
 
 			'externalID_disabled_by_api' => apply_filters( 'pys_disable_externalID_by_gdpr', false ),
 
@@ -287,28 +305,40 @@ class EventsManager {
 			'cookiebot_pinterest_consent_category'   => PYS()->getOption( 'gdpr_cookiebot_pinterest_consent_category' ),
 			'cookiebot_bing_consent_category'        => PYS()->getOption( 'gdpr_cookiebot_bing_consent_category' ),
 			'cookiebot_openai_consent_category'      => PYS()->getOption( 'gdpr_cookiebot_openai_consent_category' ),
+			'cookiebot_reddit_consent_category'      => PYS()->getOption( 'gdpr_cookiebot_reddit_consent_category' ),
 			'consent_magic_integration_enabled'      => isConsentMagicPluginActivated() && PYS()->getOption( 'consent_magic_integration_enabled' ),
 			'real_cookie_banner_integration_enabled' => isRealCookieBannerPluginActivated() && PYS()->getOption( 'gdpr_real_cookie_banner_integration_enabled' ),
 			'cookie_notice_integration_enabled'      => isCookieNoticePluginActivated() && PYS()->getOption( 'gdpr_cookie_notice_integration_enabled' ),
 			'cookie_law_info_integration_enabled'    => isCookieLawInfoPluginActivated() && PYS()->getOption( 'gdpr_cookie_law_info_integration_enabled' ),
+			// 047: the two PixelYourSite data sets and the WP Consent API source
+			'cookiebot_pys_cookies_consent_category' => PYS()->getOption( 'gdpr_cookiebot_pys_cookies_consent_category' ),
+			'cookiebot_identity_consent_category'    => PYS()->getOption( 'gdpr_cookiebot_identity_consent_category' ),
+			'cookie_law_info_pys_cookies_category'   => PYS()->getOption( 'gdpr_cookie_law_info_pys_cookies_category' ),
+			'cookie_law_info_identity_category'      => PYS()->getOption( 'gdpr_cookie_law_info_identity_category' ),
+			'consent_source'                         => $wca ? 'wp_consent_api' : '',
+			'source_name'                            => Consent()->sourceName(),
 		);
+		if ( $wca ) {
+			$options[ 'gdpr' ][ 'wp_consent_api' ] = WpConsentApi::jsOptions();
+		}
+		$wca_flags = $wca ? WpConsentApi::googleFlags() : array();
 
 		$options[ 'gdpr' ] = array_merge( $options[ 'gdpr' ], apply_filters( 'cm_google_consent_mode', array(
 			'analytics_storage'  => array(
 				'enabled' => $google_consent_mode,
-				'value'   => 'granted',
+				'value'   => $wca_flags['analytics_storage'] ?? 'granted',
 			),
 			'ad_storage'         => array(
 				'enabled' => $google_consent_mode,
-				'value'   => 'granted',
+				'value'   => $wca_flags['ad_storage'] ?? 'granted',
 			),
 			'ad_user_data'       => array(
 				'enabled' => $google_consent_mode,
-				'value'   => 'granted',
+				'value'   => $wca_flags['ad_user_data'] ?? 'granted',
 			),
 			'ad_personalization' => array(
 				'enabled' => $google_consent_mode,
-				'value'   => 'granted',
+				'value'   => $wca_flags['ad_personalization'] ?? 'granted',
 			),
 		) ) );
 
@@ -363,7 +393,7 @@ class EventsManager {
 		);
 
         $options['GATags']["ga_datalayer_type"] = GATags()->getOption('gtag_datalayer_type');
-        $options['GATags']["ga_datalayer_name"] = GATags()->getOption('gtag_datalayer_name');
+        $options['GATags']["ga_datalayer_name"] = pys_sanitize_datalayer_name( GATags()->getOption('gtag_datalayer_name') );
         /**
          * @var EventsFactory[] $eventsFactory
          */
@@ -391,6 +421,7 @@ class EventsManager {
             unset( $options['gdpr']['bing_disabled_by_api'] );
             unset( $options['gdpr']['reddit_disabled_by_api'] );
             unset( $options['gdpr']['openai_disabled_by_api'] );
+            unset( $options['gdpr']['identity_disabled_by_api'] );
             unset( $options['gdpr']['externalID_disabled_by_api'] );
             unset( $options['cookie'] );
             $options['dynamicDataUrl'] = rest_url( 'pys/v1/dynamic-options' );
@@ -722,10 +753,9 @@ class EventsManager {
             }
         }
 
-        if(isset($context) && isset($context['pixel']) && $context['pixel'] === 'facebook' && Facebook()->getOption('enabled_medical')) {
-            foreach (Facebook()->getOption('do_not_track_medical_param') as $param) {
-                unset($data['params'][$param]);
-            }
+        // Meta "Sensitive Data": remove the selected parameters, never the protected ones.
+        if ( isset( $context['pixel'] ) && $context['pixel'] === 'facebook' && isset( $data['params'] ) && is_array( $data['params'] ) ) {
+            $data['params'] = SensitiveData::filterParams( $data['params'] );
         }
 
         return $data;

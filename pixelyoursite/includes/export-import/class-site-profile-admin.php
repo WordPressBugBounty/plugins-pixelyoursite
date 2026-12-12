@@ -222,6 +222,11 @@ class SiteProfileAdmin {
         set_transient( self::profileKey(), $importer->getProfile(), HOUR_IN_SECONDS );
         delete_transient( self::planKey() );
 
+        // Tell a user who cannot import the scripts before they configure the import.
+        if ( $importer->hasScripts() && SiteProfileImporter::getScriptsNotice() !== '' ) {
+            $validation['warnings'][] = SiteProfileImporter::getScriptsNotice();
+        }
+
         // Carry warnings (e.g. checksum) into the configure screen.
         if ( ! empty( $validation['warnings'] ) ) {
             set_transient( self::msgKey(), array( 'errors' => array(), 'warnings' => $validation['warnings'] ), HOUR_IN_SECONDS );
@@ -270,6 +275,12 @@ class SiteProfileAdmin {
         $importer = SiteProfileImporter::fromArray( $profile );
         $result   = $importer->apply( $plan );
 
+        // The plan asked for Head & Footer scripts and this user may not write them.
+        $warnings = array();
+        if ( isset( $plan[ SiteProfileImporter::SCRIPTS_MODULE ] ) && SiteProfileImporter::getScriptsNotice() !== '' ) {
+            $warnings[] = SiteProfileImporter::getScriptsNotice();
+        }
+
         delete_transient( self::profileKey() );
         delete_transient( self::planKey() );
 
@@ -281,7 +292,7 @@ class SiteProfileAdmin {
 
         set_transient(
             self::msgKey(),
-            array( 'errors' => array(), 'warnings' => array(), 'success' => array( $success ) ),
+            array( 'errors' => array(), 'warnings' => $warnings, 'success' => array( $success ) ),
             HOUR_IN_SECONDS
         );
 
@@ -300,11 +311,14 @@ class SiteProfileAdmin {
 
         $backup_id = isset( $_POST['backup_id'] ) ? sanitize_key( wp_unslash( $_POST['backup_id'] ) ) : null;
 
+        // Asked before the restore: the scripts stay as they are for a user who may not write them.
+        $warnings = SiteProfileImporter::restoreLeavesScripts( $backup_id ) ? array( SiteProfileImporter::getScriptsNotice() ) : array();
+
         $ok = SiteProfileImporter::restore( $backup_id );
         SiteProfileGuard::log( 'restore', $ok ? 'ok' : 'error', 'admin, ' . ( $backup_id ? $backup_id : 'latest' ) );
         self::redirectWithMessages(
             $ok
-                ? array( 'warnings' => array(), 'errors' => array(), 'success' => array( 'Previous settings restored.' ) )
+                ? array( 'warnings' => $warnings, 'errors' => array(), 'success' => array( 'Previous settings restored.' ) )
                 : array( 'errors' => array( 'Nothing to restore.' ) )
         );
     }

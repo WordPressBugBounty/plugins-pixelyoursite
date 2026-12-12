@@ -85,7 +85,7 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 	 * @return string
 	 */
 	public static function description(): string {
-		return 'Writes a partial update to WooCommerce event configuration (PixelYourSite Free). Strict whitelist — keys not listed are ignored. Writable: GLOBAL funnel master toggles (`view_content`, `view_category`, `add_to_cart`, `initiate_checkout`, `purchase`, `view_cart`, `remove_from_cart` — master on/off for the event across ALL platforms). These 7 are the ONLY WooCommerce events in Free; anything else the user names — ViewItemList / "product list performance", affiliate button clicks, PayPal Standard clicks, CheckoutSteps / checkout progress, SelectContent, AdvancePurchase — is a Pro WooCommerce event and is NOT toggleable here (say so plainly; do not offer a custom event as a substitute for a click-based Pro event). Also writable: AddToCart firing points (`add_to_cart_on_button_click`, `add_to_cart_on_cart_page`, `add_to_cart_on_checkout_page`); the global `meta_net_revenue_enabled` switch (Meta Conversions API Purchase `net_revenue` = the order profit; boolean, core only; its current state and the cost source `cog_source` [`auto` | `pixel_cog` | `wc_cog`, changed in the PixelYourSite admin, not writable here] are in get_woo_events_config `value_settings`); and per-platform content_id (`content_id_source` [`product_id` | `product_sku`], `content_id_prefix`, `content_id_suffix`). content_id is stored PER-PLATFORM: by default the content_id args write to every active platform; pass `content_id_platform` (a platform slug) to scope them to ONE. When changing `content_id_source`, first ASK the user whether the platform catalog feed uses a prefix/suffix and pass `content_id_prefix`/`content_id_suffix` in the same call — mismatched IDs break dynamic ads. Lifecycle events, POAS, subscriptions, the `custom_field` content-ID source, the Transaction/Order ID prefix (`woo_order_id_prefix` — the prefix for the ORDER id in Purchase events; NOT the same as content_id_prefix, which is for product ids), and Event Value Settings (tax/shipping/fees) are PixelYourSite Pro — NOT writable here (say plainly it requires Pro; do not claim the setting "does not exist"). **Two-step write (server-enforced):** call FIRST without `confirm` to get a `confirmation_required` preview with the current→new diff; show it to the user, get their go-ahead, then call again with `confirm: true` and the same args. A call without `confirm: true` never writes. Pass `mcp_note`.';
+		return 'Writes a partial update to WooCommerce event configuration (PixelYourSite Free). Strict whitelist — keys not listed are ignored. Writable: GLOBAL funnel master toggles (`view_content`, `view_category`, `add_to_cart`, `initiate_checkout`, `purchase`, `view_cart`, `remove_from_cart` — master on/off for the event across ALL platforms). These 7 are the ONLY WooCommerce events in Free; anything else the user names — ViewItemList / "product list performance", affiliate button clicks, PayPal Standard clicks, CheckoutSteps / checkout progress, SelectContent, AdvancePurchase — is a Pro WooCommerce event and is NOT toggleable here (say so plainly; do not offer a custom event as a substitute for a click-based Pro event). Also writable: AddToCart firing points (`add_to_cart_on_button_click`, `add_to_cart_on_cart_page`, `add_to_cart_on_checkout_page`); the global `meta_net_revenue_enabled` switch (Meta Conversions API Purchase `net_revenue` = the order profit; boolean, core only; its current state and the cost source `cog_source` [`auto` | `pixel_cog` | `wc_cog`, changed in the PixelYourSite admin, not writable here] are in get_woo_events_config `value_settings`); and per-platform content_id (`content_id_source` [`product_id` | `product_sku`], `content_id_prefix`, `content_id_suffix`, `content_id_group_parent_sku` [Facebook (Meta) only — the group ID of a variable product viewed with no variation selected (`content_type: product_group`) is the parent\'s SKU when it has one, else the parent post ID; default off; turn on only when the connected catalog uses the parent SKU as `item_group_id`; rejected with 409 if Facebook is not an active target]). content_id is stored PER-PLATFORM: by default the content_id args write to every active platform; pass `content_id_platform` (a platform slug) to scope them to ONE. When changing `content_id_source`, first ASK the user whether the platform catalog feed uses a prefix/suffix and pass `content_id_prefix`/`content_id_suffix` in the same call — mismatched IDs break dynamic ads. Lifecycle events, POAS, subscriptions, the `custom_field` content-ID source, the Transaction/Order ID prefix (`woo_order_id_prefix` — the prefix for the ORDER id in Purchase events; NOT the same as content_id_prefix, which is for product ids), and Event Value Settings (tax/shipping/fees) are PixelYourSite Pro — NOT writable here (say plainly it requires Pro; do not claim the setting "does not exist"). **Two-step write (server-enforced):** call FIRST without `confirm` to get a `confirmation_required` preview with the current→new diff; show it to the user, get their go-ahead, then call again with `confirm: true` and the same args. A call without `confirm: true` never writes. Pass `mcp_note`.';
 	}
 
 	/**
@@ -115,9 +115,10 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 				'content_id_prefix'            => array( 'type' => 'string', 'description' => 'Content-ID prefix (must match the platform catalog feed). Pass an empty string to clear.' ),
 				'content_id_suffix'            => array( 'type' => 'string', 'description' => 'Content-ID suffix (must match the platform catalog feed). Pass an empty string to clear.' ),
 				'content_id_variation_sku'     => array( 'type' => 'string', 'enum' => array( 'parent_sku', 'variation_id' ), 'description' => 'Admin label: "If a variation has no SKU of its own". Only used when `content_id_source` is `product_sku`. `parent_sku` = a variation without its own SKU reports the parent product\'s SKU (legacy; default on existing installs). `variation_id` = it reports its own variation post ID (default on new installs). Must match the same setting in the Product Catalog Feed. Platforms whose add-on predates this setting ignore it.' ),
+				'content_id_group_parent_sku'  => array( 'type' => 'boolean', 'description' => 'Admin label: "Use the parent SKU for item group if it exists". Facebook (Meta) only (TikTok has the same switch in Pro). Affects only the ViewContent sent for a variable product with no variation selected (`content_type: product_group`). ON = the group ID is the parent product\'s SKU, falling back to the parent post ID when it has no SKU. OFF (default) = the parent post ID. No effect while `variable_as_simple` is on or while `content_id_logic` is `facebook_for_woocommerce`. Product Catalog Feed Pro writes `item_group_id` as the parent post ID, so turn it on only when the connected catalog uses the parent SKU as `item_group_id`. Rejected with 409 if Facebook is not an active target (or `content_id_platform` names another platform).' ),
 				'variable_as_simple'           => array( 'type' => 'boolean', 'description' => 'Per-platform "Treat variable products like simple products" (admin: Facebook/GA/… ID settings → `woo_variable_as_simple`). When ON, a variable product reports the parent product id instead of the selected variation id. Not applied to Facebook while content_id_logic is facebook_for_woocommerce: the catalog of that extension lists variants as items and the parent only as item_group_id, so Facebook events use the variant ID there whenever one is selected. Written to the same platform(s) as the content_id args (all active, or the one in `content_id_platform`). This IS a Free setting. (Not to be confused with the Pro-only "track the variation data when a variation is selected".)' ),
 				'wpml_unified_id'              => array( 'type' => 'boolean', 'description' => 'Per-platform "WPML Unified ID logic" (`woo_wpml_unified_id`): send the default-language product id for all languages so multilingual variants share one content id. This IS a Free setting, but it REQUIRES the WPML plugin to be active (rejected with 409 otherwise) and only appears in the admin then. NOTE: choosing WHICH language is the default is a Pro-only "Select language" option and is NOT controllable via MCP (neither Free nor Pro) — this arg only flips the unified-id toggle. Written to the same platform(s) as content_id (all active, or `content_id_platform`).' ),
-				'content_id_platform'          => array( 'type' => 'string', 'description' => 'Scope the content_id / variable_as_simple / wpml_unified_id args to ONE active platform slug (e.g. `facebook`, `gatags`, `openai`, `pinterest`, `bing`, `reddit`). Omit to write to every active content-id platform. Read current per-platform values from get_woo_events_config `content_id_by_platform`.' ),
+				'content_id_platform'          => array( 'type' => 'string', 'description' => 'Scope the content_id / content_id_group_parent_sku / variable_as_simple / wpml_unified_id args to ONE active platform slug (e.g. `facebook`, `gatags`, `openai`, `pinterest`, `bing`, `reddit`). Omit to write to every active content-id platform. Read current per-platform values from get_woo_events_config `content_id_by_platform`.' ),
 				'platform_event_toggles'       => array(
 					'type'        => 'array',
 					'description'  => 'PER-PLATFORM event-firing toggles — whether a SPECIFIC platform fires a specific WooCommerce event. This is the per-platform layer beneath the global funnel toggle: an event reaches a platform only when BOTH the global toggle AND this platform toggle are on. Read the current matrix from get_woo_events_config `platform_events`. Each item: `{ platform, event, enabled }`. `platform` = a slug or `all` (fan out to every active platform that registers the event). Platforms that do not register the event are skipped (reported in `unsupported_toggles`).',
@@ -234,7 +235,12 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 		if ( null !== $wpmlUnified && ( !function_exists( '\\PixelYourSite\\isWPMLActive' ) || !\PixelYourSite\isWPMLActive() ) ) {
 			return new \WP_Error( 'pys_mcp_wpml_inactive', '`wpml_unified_id` requires the WPML plugin to be active — it has no effect otherwise.', array( 'status' => 409 ) );
 		}
+		// Only the tags that send a group ID define this option (Facebook in Free); it is written as a real boolean.
+		$groupParentSku = array_key_exists( 'content_id_group_parent_sku', $input ) ? (bool) $input[ 'content_id_group_parent_sku' ] : null;
 		$platformWrite = $contentNew; // combined per-platform payload (strings + bools)
+		if ( null !== $groupParentSku ) {
+			$platformWrite[ 'woo_content_id_group_parent_sku' ] = $groupParentSku;
+		}
 		if ( null !== $varAsSimple ) {
 			$platformWrite[ 'woo_variable_as_simple' ] = $varAsSimple;
 		}
@@ -265,6 +271,30 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 				}
 			}
 
+			// Per-target payload: the group switch goes only to modules that define it, the rest is unchanged.
+			$groupKey  = 'woo_content_id_group_parent_sku';
+			$hasGroup  = array();
+			$perTarget = array();
+			foreach ( $targets as $slug => $inst ) {
+				$hasGroup[ $slug ] = method_exists( $inst, 'issetOption' ) && $inst->issetOption( $groupKey );
+				$payload           = $platformWrite;
+				if ( !$hasGroup[ $slug ] ) {
+					unset( $payload[ $groupKey ] );
+				}
+				if ( empty( $payload ) ) {
+					unset( $targets[ $slug ] ); // nothing for this module: neither written nor reported
+					continue;
+				}
+				$perTarget[ $slug ] = $payload;
+			}
+			if ( null !== $groupParentSku && !in_array( true, $hasGroup, true ) ) {
+				return new \WP_Error(
+					'pys_mcp_woo_group_parent_sku_no_target',
+					'`content_id_group_parent_sku` applies only to Facebook (Meta), which is not an active target for this call (check `content_id_platform` and the active platforms). (Nothing was written.)',
+					array( 'status' => 409 )
+				);
+			}
+
 			$cidPreview = array();
 			foreach ( $targets as $slug => $inst ) {
 				$row = array();
@@ -277,6 +307,9 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 						continue;
 					}
 					$row[ $arg ] = array( 'current' => (string) $inst->getOption( $key, '' ), 'new' => $contentNew[ $key ] );
+				}
+				if ( null !== $groupParentSku && $hasGroup[ $slug ] ) {
+					$row[ 'content_id_group_parent_sku' ] = array( 'current' => self::toBool( $inst->getOption( $groupKey ) ), 'new' => $groupParentSku );
 				}
 				if ( null !== $varAsSimple ) {
 					$row[ 'variable_as_simple' ] = array( 'current' => self::toBool( $inst->getOption( 'woo_variable_as_simple' ) ), 'new' => $varAsSimple );
@@ -336,7 +369,7 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 		if ( empty( $coreNew ) && empty( $platformWrite ) && empty( $togglePlan ) ) {
 			return new \WP_Error(
 				'pys_mcp_woo_no_args',
-				'No writable WooCommerce config args provided (or platform_event_toggles targeted only platforms that do not register the event). Pass a funnel toggle, an add_to_cart trigger, meta_net_revenue_enabled, a content_id field, variable_as_simple, wpml_unified_id, or platform_event_toggles.',
+				'No writable WooCommerce config args provided (or platform_event_toggles targeted only platforms that do not register the event). Pass a funnel toggle, an add_to_cart trigger, meta_net_revenue_enabled, a content_id field, content_id_group_parent_sku, variable_as_simple, wpml_unified_id, or platform_event_toggles.',
 				array( 'status' => 400 )
 			);
 		}
@@ -363,8 +396,8 @@ final class SetWooEventConfigAbility extends AbstractWriteAbility {
 		if ( !empty( $coreNew ) ) {
 			$pys->updateOptions( $coreNew );
 		}
-		foreach ( $targets as $inst ) {
-			$inst->updateOptions( $platformWrite );
+		foreach ( $targets as $slug => $inst ) {
+			$inst->updateOptions( $perTarget[ $slug ] );
 		}
 		foreach ( $togglePlan as $slug => $kv ) {
 			$toggleInsts[ $slug ]->updateOptions( $kv );

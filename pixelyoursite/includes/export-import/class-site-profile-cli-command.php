@@ -158,6 +158,9 @@ class SiteProfileCliCommand {
             \WP_CLI::error( 'Profile file is not valid JSON.' );
         }
 
+        // A shell session is the site operator; there is no user capability to check.
+        SiteProfileImporter::runAsOperator();
+
         $importer = SiteProfileImporter::fromArray( $profile );
 
         // Validate (errors abort; warnings are shown but do not block).
@@ -295,6 +298,8 @@ class SiteProfileCliCommand {
         $id = \WP_CLI\Utils\get_flag_value( $assoc_args, 'id', null );
 
         \WP_CLI::confirm( 'Restore the selected settings snapshot?', $assoc_args );
+
+        SiteProfileImporter::runAsOperator();
 
         if ( ! SiteProfileImporter::restore( $id ) ) {
             \WP_CLI::error( 'The backup could not be restored (unknown id?).' );

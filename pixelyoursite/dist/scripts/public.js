@@ -535,6 +535,283 @@
 	}();
 
 
+    /**
+     * WP Consent API as the consent source (047). Same reading rule as PHP
+     * (includes/class-wp-consent-api.php): the visitor's per-service answer,
+     * then the category cookie (allow / deny, whatever the type), then the
+     * consent type (opt-out: yes; opt-in: no; "functional": yes, banners treat
+     * it as always allowed; no type: yes). While a banner still has to define
+     * the type in the browser, tags wait for it, at most 3 seconds, and only when
+     * the visitor's own cookies do not already answer.
+     */
+    var wcaState = { typeSeen: false, timedOut: false, timer: null };
+
+    function wcaActive() {
+        return !!( options.gdpr && options.gdpr.consent_source === 'wp_consent_api' );
+    }
+
+    function wcaOptions() {
+        return ( options.gdpr && options.gdpr.wp_consent_api ) || {};
+    }
+
+    function wcaSlug( pixel ) {
+        if ( pixel === 'analytics' ) {
+            return 'ga';
+        }
+        return pixel === 'click_ids' ? 'identity' : pixel;
+    }
+
+    function wcaCategory( pixel ) {
+        var categories = wcaOptions().categories || {};
+        return categories[ wcaSlug( pixel ) ] || 'marketing';
+    }
+
+    function wcaPrefix() {
+        if ( window.consent_api && window.consent_api.cookie_prefix ) {
+            return window.consent_api.cookie_prefix;
+        }
+        return wcaOptions().cookie_prefix || 'wp_consent';
+    }
+
+    function wcaReadCookie( name ) {
+        var parts = document.cookie ? document.cookie.split( ';' ) : [];
+        for ( var i = 0; i < parts.length; i++ ) {
+            var part = parts[ i ].replace( /^\s+/, '' );
+            if ( part.indexOf( name + '=' ) === 0 ) {
+                var value = part.substring( name.length + 1 );
+                try {
+                    return decodeURIComponent( value );
+                } catch ( e ) {
+                    return value;
+                }
+            }
+        }
+        return null;
+    }
+
+    function wcaType() {
+        if ( typeof window.wp_consent_type !== 'undefined' && window.wp_consent_type ) {
+            return String( window.wp_consent_type );
+        }
+        if ( window.consent_api && window.consent_api.consent_type ) {
+            return String( window.consent_api.consent_type );
+        }
+        return wcaOptions().type || '';
+    }
+
+    function wcaWaiting() {
+        return !!wcaOptions().wait_for_type
+            && !wcaState.typeSeen
+            && !wcaState.timedOut
+            && !( typeof window.wp_consent_type !== 'undefined' && window.wp_consent_type );
+    }
+
+    function wcaServiceAnswer( pixel ) {
+        var service = ( wcaOptions().services || {} )[ wcaSlug( pixel ) ];
+        if ( !service ) {
+            return null;
+        }
+        var raw = wcaReadCookie( wcaPrefix() + '_consented_services' );
+        if ( !raw ) {
+            return null;
+        }
+        try {
+            var map = JSON.parse( raw );
+            return map && Object.prototype.hasOwnProperty.call( map, service ) ? !!map[ service ] : null;
+        } catch ( e ) {
+            return null;
+        }
+    }
+
+    /**
+     * The visitor's own cookies: true / false when they answer (per-service
+     * answer, then the category cookie, "functional" is always allowed), null
+     * when they do not and the consent type decides.
+     */
+    function wcaCookieAnswer( pixel ) {
+        var service = wcaServiceAnswer( pixel );
+        if ( service !== null ) {
+            return service;
+        }
+        var category = wcaCategory( pixel );
+        var cookie = wcaReadCookie( wcaPrefix() + '_' + category );
+        if ( cookie === 'allow' ) {
+            return true;
+        }
+        if ( cookie === 'deny' ) {
+            return false;
+        }
+        if ( category === 'functional' ) {
+            return true;
+        }
+        return null;
+    }
+
+    function wcaAllowed( pixel ) {
+        var answer = wcaCookieAnswer( pixel );
+        if ( answer !== null ) {
+            return answer;
+        }
+        var type = wcaType();
+        if ( !type ) {
+            return true; // no consent type: no consent management
+        }
+        return type.indexOf( 'optout' ) !== -1;
+    }
+
+    function wcaLimited( pixel ) {
+        if ( !wcaOptions().limited_mode ) {
+            return false;
+        }
+        if ( pixel === 'bing' ) {
+            // only with a Bing add-on that sends the visitor's ad_storage (4.2.7.1+)
+            return !!wcaOptions().bing_limited;
+        }
+        return pixel === 'analytics' || pixel === 'ga' || pixel === 'google_ads';
+    }
+
+    /**
+     * Utils.consentGiven() for this source. `explicit` and `ignoreRestrictedMode`
+     * keep their meaning: a real answer only, no limited mode.
+     */
+    function wcaGiven( pixel, ignoreRestrictedMode, explicit ) {
+        // Nothing known yet: wait for the consent type. A cookie answer does not wait.
+        if ( wcaCookieAnswer( pixel ) === null && wcaWaiting() ) {
+            return false;
+        }
+        if ( wcaAllowed( pixel ) ) {
+            return true;
+        }
+        return !ignoreRestrictedMode && !explicit && wcaLimited( pixel );
+    }
+
+    /** Allowed right now: the cookie answer when there is one, else the type rule once the type is known. */
+    function wcaAllowedNow( pixel ) {
+        var answer = wcaCookieAnswer( pixel );
+        if ( answer !== null ) {
+            return answer;
+        }
+        return !wcaWaiting() && wcaAllowed( pixel );
+    }
+
+    /** Google Consent Mode flags from the visitor's own cookies. */
+    function wcaGoogleFlags() {
+        var analytics = wcaAllowedNow( 'ga' ) ? 'granted' : 'denied';
+        var ads = wcaAllowedNow( 'google_ads' ) ? 'granted' : 'denied';
+        return {
+            'analytics_storage': analytics,
+            'ad_storage': ads,
+            'ad_user_data': ads,
+            'ad_personalization': ads,
+        };
+    }
+
+    /** The consent type the browser learnt, for the server (session cookie). */
+    function wcaRememberType() {
+        var type = ( typeof window.wp_consent_type !== 'undefined' && window.wp_consent_type ) ? String( window.wp_consent_type ) : '';
+        if ( !type && wcaState.timedOut && wcaOptions().wait_for_type ) {
+            type = 'none'; // the banner set no type within 3 s: the server falls back to its own type
+        }
+        var name = wcaOptions().type_cookie || 'pys_wca_type';
+        // "disable all cookies" also covers this one; options.cookie may not exist this early (then write)
+        var cookiesOff = !!( options.cookie && options.cookie.disabled_all_cookie );
+        if ( type && !cookiesOff && wcaReadCookie( name ) !== type ) {
+            document.cookie = name + '=' + encodeURIComponent( type ) + '; path=/; samesite=lax'
+                + ( window.location.protocol === 'https:' ? '; secure' : '' );
+        }
+    }
+
+    /**
+     * Debug line (047): with PYS debug mode on, one console line on page load
+     * and one each time an answer changes. Built from Utils.consentGiven(), the
+     * same function that decides whether a tag fires.
+     */
+    var consentDebugLast = '';
+
+    function consentDebugLine( trigger, consentGiven ) {
+        if ( !options.debug ) {
+            return;
+        }
+        var gdpr = options.gdpr || {};
+        var source = gdpr.source_name || '';
+        var label;
+        if ( wcaActive() ) {
+            var type = wcaType();
+            label = 'WP Consent API (' + ( wcaWaiting() ? 'type not set yet' : ( type ? type : ( wcaState.timedOut && wcaOptions().wait_for_type ? 'type not set after 3 s' : 'no type' ) ) ) + ')';
+        } else if ( gdpr.consent_magic_integration_enabled ) {
+            label = 'ConsentMagic';
+        } else if ( gdpr.cookiebot_integration_enabled ) {
+            label = 'Cookiebot';
+        } else if ( gdpr.cookie_law_info_integration_enabled ) {
+            label = 'CookieYes';
+        } else if ( gdpr.cookie_notice_integration_enabled ) {
+            label = 'Cookie Notice';
+        } else if ( gdpr.real_cookie_banner_integration_enabled ) {
+            label = 'Real Cookie Banner';
+        } else if ( source === 'filters' ) {
+            label = 'consent filters';
+        } else {
+            label = 'no consent solution';
+        }
+
+        var tags = [
+            [ 'facebook', 'Meta' ], [ 'analytics', 'GA4' ], [ 'google_ads', 'Google Ads' ], [ 'gtm', 'GTM' ],
+            [ 'tiktok', 'TikTok' ], [ 'pinterest', 'Pinterest' ], [ 'bing', 'Bing' ], [ 'reddit', 'Reddit' ],
+            [ 'openai', 'OpenAI' ], [ 'awin', 'Awin' ]
+        ];
+        var configured = function ( slug ) {
+            var key = slug === 'analytics' ? 'ga' : slug;
+            if ( slug === 'awin' ) {
+                return !!options.awin;
+            }
+            var o = options[ key ];
+            if ( !o ) {
+                return false;
+            }
+            return !( o.pixelIds && o.pixelIds.length === 0 ) && !( o.trackingIds && o.trackingIds.length === 0 )
+                && !( o.conversion_ids && o.conversion_ids.length === 0 );
+        };
+        var filterKey = function ( slug ) {
+            if ( slug === 'gtm' ) {
+                return 'analytics_disabled_by_api';
+            }
+            return slug + '_disabled_by_api';
+        };
+        var parts = [];
+        var noSolution = label === 'no consent solution';
+        tags.forEach( function ( t ) {
+            if ( !configured( t[ 0 ] ) ) {
+                return;
+            }
+            var answer;
+            if ( gdpr.all_disabled_by_api || gdpr[ filterKey( t[ 0 ] ) ] ) {
+                answer = 'no (filter)';
+            } else if ( wcaActive() && wcaWaiting() && wcaCookieAnswer( t[ 0 ] ) === null ) {
+                answer = 'waiting';
+            } else if ( consentGiven( t[ 0 ], true ) ) {
+                answer = 'yes';
+            } else if ( consentGiven( t[ 0 ] ) ) {
+                answer = 'limited';
+            } else {
+                answer = 'no';
+            }
+            parts.push( t[ 1 ] + ' ' + answer );
+        } );
+        var cookiesAnswer = consentGiven( 'pys_cookies', true, true ) ? 'yes' : 'no';
+        var identityAnswer = gdpr.identity_disabled_by_api ? 'no (filter)' : ( consentGiven( 'identity', true, true ) ? 'yes' : 'no' );
+        var line;
+        if ( noSolution && parts.every( function ( p ) { return / yes$/.test( p ); } ) ) {
+            line = 'all tags yes · PYS cookies ' + cookiesAnswer + ' · Identity data ' + identityAnswer;
+        } else {
+            line = parts.concat( [ 'PYS cookies ' + cookiesAnswer, 'Identity data ' + identityAnswer ] ).join( ' · ' );
+        }
+        if ( line === consentDebugLast ) {
+            return;
+        }
+        consentDebugLast = line;
+        console.log( '[PYS] Consent – ' + label + ', ' + trigger + ': ' + line );
+    }
+
 	var Utils = function (options) {
 
         var Pinterest = dummyPinterest;
@@ -1352,6 +1629,70 @@
 		        return Reddit;
 	        },
 
+            /**
+             * Meta "Sensitive Data", "Don't track search pages": whether this page
+             * is a search page. Same patterns and rules as
+             * SensitiveData::urlIsSearchPage() in PHP; the browser also checks the
+             * URL fragment, which the server never sees. Covers pages served from
+             * a cache, where the server did not decide for this URL.
+             */
+            isSensitiveSearchPage: function (config, loc) {
+                if (!config || !config.enabled || !loc) {
+                    return false;
+                }
+                if (typeof config.override === 'boolean') {
+                    return config.override;
+                }
+                var p = config.patterns || {};
+                var list = function (value) { return Array.isArray(value) ? value : []; };
+                var wildcard = function (pattern, whole) {
+                    var re = String(pattern).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+                    return new RegExp(whole ? '^' + re + '$' : '^' + re, 'i');
+                };
+                var decode = function (value) {
+                    try { return decodeURIComponent(String(value).replace(/\+/g, ' ')); } catch (e) { return String(value); }
+                };
+                var parse = function (text) {
+                    var out = [];
+                    String(text || '').split('&').forEach(function (pair) {
+                        if (pair === '') { return; }
+                        var i = pair.indexOf('=');
+                        var name = decode(i === -1 ? pair : pair.slice(0, i));
+                        var value = i === -1 ? '' : decode(pair.slice(i + 1));
+                        out.push([name.replace(/\[.*$/, ''), value]);
+                    });
+                    return out;
+                };
+
+                var query = parse(String(loc.search || '').replace(/^\?/, ''));
+                for (var i = 0; i < query.length; i++) {
+                    var name = query[i][0], hasValue = query[i][1].trim() !== '';
+                    if (list(p.query_any).indexOf(name) !== -1) { return true; }
+                    if (!hasValue) { continue; }
+                    if (list(p.query).indexOf(name) !== -1) { return true; }
+                    for (var j = 0; j < list(p.extra_params).length; j++) {
+                        if (wildcard(p.extra_params[j], true).test(name)) { return true; }
+                    }
+                }
+
+                var path = decode(String(loc.pathname || ''));
+                var segments = path.toLowerCase().split('/').filter(Boolean);
+                for (var k = 0; k < list(p.paths).length; k++) {
+                    if (segments.indexOf(String(p.paths[k]).toLowerCase()) !== -1) { return true; }
+                }
+                for (var m = 0; m < list(p.extra_paths).length; m++) {
+                    if (wildcard(p.extra_paths[m], false).test(path)) { return true; }
+                }
+
+                // `#?s=x`, `#q=x` and hash routes such as `#/search?q=x`
+                var fragment = String(loc.hash || '').replace(/^[#?\/!]+/, '');
+                var hash = parse(fragment.lastIndexOf('?') === -1 ? fragment : fragment.slice(fragment.lastIndexOf('?') + 1));
+                for (var n = 0; n < hash.length; n++) {
+                    if (list(p.hash).indexOf(hash[n][0]) !== -1 && hash[n][1].trim() !== '') { return true; }
+                }
+                return false;
+            },
+
             // Clone all object members to another and return it
             copyProperties: function (from, to) {
                 for (var key in from) {
@@ -1364,6 +1705,21 @@
             },
 
             /**
+             * Whether the external ID may be requested, stored and sent from the
+             * browser: the "identity data" answer under a consent solution, always
+             * true without one (options.gdpr is then not defined).
+             */
+            externalIdConsentGiven: function () {
+                if ( typeof options.gdpr === 'undefined' ) {
+                    return true;
+                }
+                if ( options.gdpr.all_disabled_by_api || options.gdpr.identity_disabled_by_api ) {
+                    return false;
+                }
+                return Utils.consentGiven( 'identity', true, true );
+            },
+
+            /**
              * Ask PHP for this browser's external_id (single-flight).
              *
              * The cookie keeps the id across a network change, so it is
@@ -1373,7 +1729,8 @@
              * Meta pixel).
              */
             requestPbid: function () {
-                if (!options.send_external_id || Cookies.get('pbid') || !Facebook.isEnabled()) {
+                if (!options.send_external_id || Cookies.get('pbid') || !Facebook.isEnabled()
+                    || !Utils.externalIdConsentGiven()) {
                     return null;
                 }
 
@@ -1387,7 +1744,9 @@
                         }
                         pbidPendingReply = null;
                         if (res && res.success && res.data && res.data.pbid) {
-                            if(!(options.cookie.disabled_all_cookie || options.cookie.externalID_disabled_by_api)){
+                            // 047: the ID is identity data; it is only requested with consent (externalIdConsentGiven()).
+                            if(!(options.cookie.disabled_all_cookie || options.cookie.externalID_disabled_by_api)
+                                && !options.gdpr.identity_disabled_by_api && Utils.consentGiven('identity', true, true)){
                                 var expires = parseInt(options.external_id_expire || 180);
                                 Cookies.set('pbid', res.data.pbid, { expires: expires, path: '/',domain: cookieDomain() });
                             }
@@ -1500,8 +1859,9 @@
                     return;
                 }
 
+                // 047: PixelYourSite cookies follow their own category ("necessary" by default).
                 if (options.gdpr.cookiebot_integration_enabled && typeof Cookiebot !== 'undefined') {
-                    if (Cookiebot.consented === false && !Cookiebot.consent['marketing'] && !Cookiebot.consent['statistics']) {
+                    if ( !Utils.consentGiven( 'pys_cookies', true, true ) ) {
                         return;
                     }
                 }
@@ -1528,7 +1888,7 @@
 
                 if (!Cookies.get('pbid')) {
                     Utils.requestPbid();
-                } else if (Facebook.isEnabled()){
+                } else if (Facebook.isEnabled() && Utils.externalIdConsentGiven()){
                     if(Facebook.advancedMatching() && Facebook.advancedMatching().external_id && !(options.cookie.disabled_all_cookie || options.cookie.externalID_disabled_by_api)){
                         let expires = parseInt(options.external_id_expire || 180);
                         Cookies.set('pbid', Facebook.advancedMatching().external_id, { expires: expires, path: '/',domain: cookieDomain() });
@@ -2321,12 +2681,37 @@
              * absence of a value means granted anyway — say so explicitly.
              */
             resolveConsentValues: function () {
+                // WP Consent API (047): the visitor's own cookies, never the values
+                // printed in a page that may be cached; developer filters still win.
+                if ( wcaActive() ) {
+                    var live = wcaGoogleFlags();
+                    [ 'analytics_storage', 'ad_storage', 'ad_user_data', 'ad_personalization' ].forEach( function ( signal ) {
+                        if ( options.gdpr[ signal ] && options.gdpr[ signal ].filter ) {
+                            live[ signal ] = options.gdpr[ signal ].value;
+                        }
+                    } );
+                    return live;
+                }
                 return {
                     'analytics_storage':  options.gdpr.analytics_storage.enabled  ? options.gdpr.analytics_storage.value  : 'granted',
                     'ad_storage':         options.gdpr.ad_storage.enabled         ? options.gdpr.ad_storage.value         : 'granted',
                     'ad_user_data':       options.gdpr.ad_user_data.enabled       ? options.gdpr.ad_user_data.value       : 'granted',
                     'ad_personalization': options.gdpr.ad_personalization.enabled ? options.gdpr.ad_personalization.value : 'granted',
                 };
+            },
+
+            /**
+             * Bing UET ad_storage (read by the Bing add-on 4.2.7.1+), 047.
+             */
+            resolveBingAdStorage: function () {
+                var cm = options.bing && options.bing.consent_mode && options.bing.consent_mode.ad_storage;
+                if ( cm && cm.filter ) {
+                    return cm.value;
+                }
+                if ( wcaActive() ) {
+                    return wcaAllowedNow( 'bing' ) ? 'granted' : 'denied';
+                }
+                return cm ? cm.value : 'granted';
             },
 
             loadGTMScript: function (id = '') {
@@ -2461,6 +2846,7 @@
                                 options.gdpr.bing_disabled_by_api = res.data.bing_disabled_by_api;
 	                            options.gdpr.reddit_disabled_by_api = res.data.reddit_disabled_by_api;
                                 options.gdpr.openai_disabled_by_api = res.data.openai_disabled_by_api;
+                                options.gdpr.identity_disabled_by_api = res.data.identity_disabled_by_api;
 
                                 options.cookie.externalID_disabled_by_api = res.data.externalID_disabled_by_api;
                                 options.cookie.disabled_all_cookie = res.data.disabled_all_cookie;
@@ -2501,25 +2887,52 @@
 
             },
 
-            consentGiven: function (pixel) {
+            consentGiven: function (pixel, ignoreRestrictedMode, explicit) {
 
                 if ( Utils.isBot() ) {
                     return false;
                 }
 
                 /**
+                 * WP Consent API (047): GTM has its own category there only.
+                 */
+                if ( wcaActive() ) {
+                    return wcaGiven( pixel, ignoreRestrictedMode, explicit );
+                }
+
+                // Everywhere else GTM follows the analytics category, as before.
+                if ( pixel === 'gtm' ) {
+                    pixel = 'analytics';
+                }
+
+                // explicit (047): only a recorded answer counts, never the prior-consent default.
+                var prior = !explicit && options.gdpr[pixel + '_prior_consent_enabled'];
+
+                /**
                  * ConsentMagic
                  */
                 if ( options.gdpr.consent_magic_integration_enabled && typeof CS_Data !== "undefined" ) {
 
+                    // 047: identity data follows the Meta category; PixelYourSite cookies
+                    // ConsentMagic's own "PixelYourSite cookies" category, as before.
+                    if ( pixel == 'identity' && typeof CS_Data.cs_script_cat?.identity === 'undefined' ) {
+                        return Utils.consentGiven( 'facebook', true, explicit );
+                    }
+                    if ( pixel == 'pys_cookies' ) {
+                        if ( CS_Data.cs_script_cat.pys == CS_Data.cs_necessary_cat_id || CS_Data.cs_script_cat.pys == 0 ) {
+                            return true;
+                        }
+                        return Cookies.get( 'cs_enabled_cookie_term' + CS_Data.test_prefix + '_' + CS_Data.cs_script_cat.pys ) === 'yes';
+                    }
+
                     let test_prefix = CS_Data.test_prefix;
-                    if (
+                    if ( !ignoreRestrictedMode && (
                         ( Utils.csModeEnabled( CS_Data.cs_google_consent_mode_enabled ) && ( pixel == 'analytics' || pixel == 'google_ads' ) )
                         || ( Utils.csModeEnabled( CS_Data.cs_meta_ldu_mode ) && pixel == 'facebook' )
                         || ( Utils.csModeEnabled( CS_Data.cs_reddit_ldu_mode ) && pixel == 'reddit' )
                         || ( Utils.csModeEnabled( CS_Data.cs_openai_opt_out_mode ) && pixel == 'openai' )
                         || ( Utils.csModeEnabled( CS_Data.cs_bing_consent_mode?.ad_storage?.enabled ) && pixel == 'bing' )
-                    ) {
+                    ) ) {
                         if ( Number( CS_Data.cs_cache_enabled ) === 0
                             || ( Utils.csModeEnabled( CS_Data.cs_cache_enabled ) && window.CS_Cache && window.CS_Cache.check_status ) ) {
                             return true;
@@ -2591,6 +3004,15 @@
                                 return consentApi.consentSync("http", "_fbp", "*").cookieOptIn;
                             case "pinterest":
                                 return consentApi.consentSync("http", "_pinterest_sess", ".pinterest.com").cookieOptIn;
+                            case "bing":
+                                return consentApi.consentSync("http", "_uetsid", "*").cookieOptIn;
+                            case "openai":
+                                return consentApi.consentSync("http", "__oppref", "*").cookieOptIn;
+                            case "reddit":
+                                return consentApi.consentSync("http", "_rdt_uuid", "*").cookieOptIn;
+                            case "identity":
+                                // Free has no ad click IDs: identity data follows Meta (047)
+                                return consentApi.consentSync("http", "_fbp", "*").cookieOptIn;
                             default:
                                 return true;
                         }
@@ -2604,7 +3026,18 @@
 
                     var cookiebot_consent_category = options.gdpr['cookiebot_' + pixel + '_consent_category'];
 
-                    if (options.gdpr[pixel + '_prior_consent_enabled']) {
+                    // PixelYourSite cookies (047): their own field, "necessary" by default (always granted).
+                    if ( pixel === 'pys_cookies' ) {
+                        cookiebot_consent_category = cookiebot_consent_category || 'necessary';
+                        if ( cookiebot_consent_category === 'necessary' ) {
+                            return true;
+                        }
+                    }
+                    if ( pixel === 'identity' ) {
+                        cookiebot_consent_category = cookiebot_consent_category || 'marketing';
+                    }
+
+                    if (prior) {
                         if (Cookiebot.consented === true || Cookiebot.consent[cookiebot_consent_category]) {
                             return true;
                         }
@@ -2623,9 +3056,14 @@
                  */
                 if (options.gdpr.cookie_notice_integration_enabled && typeof cnArgs !== 'undefined') {
 
+                    // PixelYourSite cookies are written on every page, as before (047).
+                    if ( pixel === 'pys_cookies' ) {
+                        return true;
+                    }
+
                     var cn_cookie = Cookies.get(cnArgs.cookieName);
 
-                    if (options.gdpr[pixel + '_prior_consent_enabled']) {
+                    if (prior) {
                         if (typeof cn_cookie === 'undefined' || cn_cookie === 'true') {
                             return true;
                         }
@@ -2643,8 +3081,12 @@
                  * Cookie Law Info
                  */
                 if (options.gdpr.cookie_law_info_integration_enabled) {
+                    // "necessary" (the PixelYourSite cookies' default, 047) is always granted.
+                    if ( getCookieYesCategory( pixel ) === 'necessary' ) {
+                        return true;
+                    }
                     var cli_cookie = Cookies.get('cookieyes-consent') ?? Cookies.get('wt_consent') ?? Cookies.get('viewed_cookie_policy');
-                    if (options.gdpr[pixel + '_prior_consent_enabled']) {
+                    if (prior) {
                         if (typeof cli_cookie === 'undefined') return true;
                         if (
                             cli_cookie &&
@@ -2860,12 +3302,18 @@
                             .then(Pinterest.loadPixel.bind(Pinterest), Pinterest.disable.bind(Pinterest));
                         consentApi.consent("http", "_uetsid", "*")
                             .then(Bing.loadPixel.bind(Bing), Bing.disable.bind(Bing));
+                        consentApi.consent("http", "__oppref", "*")
+                            .then(OpenAI.loadPixel.bind(OpenAI), OpenAI.disable.bind(OpenAI));
+                        consentApi.consent("http", "_rdt_uuid", "*")
+                            .then(Reddit.loadPixel.bind(Reddit), Reddit.disable.bind(Reddit));
 
                         let consent = {
                             facebook: true,
                             ga: true,
                             bing: true,
                             pinterest: true,
+                            openai: true,
+                            reddit: true,
                             gtm: true,
                         };
 
@@ -2881,6 +3329,12 @@
                         }
                         if (!consentApi.consentSync("http", "_uetsid", "*").cookieOptIn) {
                             consent.bing = false;
+                        }
+                        if (!consentApi.consentSync("http", "__oppref", "*").cookieOptIn) {
+                            consent.openai = false;
+                        }
+                        if (!consentApi.consentSync("http", "_rdt_uuid", "*").cookieOptIn) {
+                            consent.reddit = false;
                         }
                         Utils.setupGDPRData( consent );
                     }
@@ -2932,6 +3386,12 @@
                             consent.gtm = false;
                         }
 
+                        // 047 (094 in Pro): OpenAI and Reddit follow their own Cookiebot categories.
+                        consent.openai = !!Cookiebot.consent[ options.gdpr.cookiebot_openai_consent_category || 'marketing' ];
+                        consent.openai ? OpenAI.loadPixel() : OpenAI.disable();
+                        consent.reddit = !!Cookiebot.consent[ options.gdpr.cookiebot_reddit_consent_category || 'marketing' ];
+                        consent.reddit ? Reddit.loadPixel() : Reddit.disable();
+
                         Utils.setupGDPRData( consent );
                     });
 
@@ -2953,12 +3413,16 @@
                             Analytics.loadPixel();
                             Pinterest.loadPixel();
                             Bing.loadPixel();
+                            OpenAI.loadPixel();
+                            Reddit.loadPixel();
 
                             consent = {
                                 facebook: true,
                                 ga: true,
                                 bing: true,
                                 pinterest: true,
+                                openai: true,
+                                reddit: true,
                                 gtm: true,
                             };
                         } else {
@@ -2966,12 +3430,16 @@
                             Analytics.disable();
                             Pinterest.disable();
                             Bing.disable();
+                            OpenAI.disable();
+                            Reddit.disable();
 
                             consent = {
                                 facebook: false,
                                 ga: false,
                                 bing: false,
                                 pinterest: false,
+                                openai: false,
+                                reddit: false,
                                 gtm: false,
                             };
                         }
@@ -2984,12 +3452,16 @@
                         Analytics.disable();
                         Pinterest.disable();
                         Bing.disable();
+                        OpenAI.disable();
+                        Reddit.disable();
 
                         let consent = {
                             facebook: false,
                             ga: false,
                             bing: false,
                             pinterest: false,
+                            openai: false,
+                            reddit: false,
                             gtm: false,
                         };
                         Utils.setupGDPRData( consent );
@@ -3004,11 +3476,12 @@
                 if (options.gdpr.cookie_law_info_integration_enabled) {
 
                     // The visitor's per-category answer, as stored by CookieYes / WebToffee.
-                    const applyCookieYesConsent = function () {
+                    const applyCookieYesConsent = function (clicked) {
                         const analytics = getCookieYes(getCookieYesCategory('analytics')) === 'yes';
                         const ads = getCookieYes(getCookieYesCategory('facebook')) === 'yes';
-                        // Initial-state event (no choice yet): do not switch off pixels that run before consent.
-                        const explicit = getCookieYes('action') === 'yes' || !Cookies.get('cookieyes-consent');
+                        // A button click is a choice. An event may also report the initial state
+                        // (no choice yet, empty `action`): do not switch off pixels that run before consent.
+                        const explicit = clicked === true || getCookieYes('action') === 'yes';
 
                         ads ? Facebook.loadPixel() : explicit && Facebook.disable();
                         analytics ? Analytics.loadPixel() : explicit && Analytics.disable();
@@ -3017,7 +3490,7 @@
                         ads ? OpenAI.loadPixel() : explicit && OpenAI.disable();
                         ads ? Reddit.loadPixel() : explicit && Reddit.disable();
 
-                        if (analytics) {
+                        if ( Utils.consentGiven( 'pys_cookies', true, true ) ) {
                             Utils.manageCookies();
                         }
 
@@ -3032,13 +3505,16 @@
                         });
                     };
                     document.addEventListener('cookieyes_consent_update', applyCookieYesConsent);
+                    // WebToffee 3.x has its own event and none of the buttons below;
+                    // wt_consent is already written when it fires.
+                    document.addEventListener('wcc_consent_update', applyCookieYesConsent);
 
                     // Older banners write their cookie after our handler, so wait for it.
                     // No CookieYes cookie afterwards means legacy mode: all or nothing.
                     const onCookieYesClick = function (legacy) {
                         setTimeout(function () {
                             if (typeof (Cookies.get('cookieyes-consent') ?? Cookies.get('wt_consent')) !== 'undefined') {
-                                applyCookieYesConsent();
+                                applyCookieYesConsent(true);
                             } else {
                                 legacy();
                             }
@@ -3089,9 +3565,132 @@
                     });
                 }
 
+                /**
+                 * WP Consent API (047)
+                 */
+                if ( wcaActive() ) {
+                    var wcaQueued = false;
+                    var wcaCookiesGiven = Utils.consentGiven( 'pys_cookies', true, true );
+                    var wcaIdentityGiven = Utils.consentGiven( 'identity', true, true );
+
+                    var wcaApply = function ( trigger ) {
+                        wcaQueued = false;
+                        wcaRememberType();
+
+                        if ( !wcaWaiting() ) {
+                            var off = function ( key ) {
+                                return options.gdpr.all_disabled_by_api || options.gdpr[ key + '_disabled_by_api' ];
+                            };
+                            var toggle = function ( tag, pixel, key ) {
+                                if ( !off( key ) && Utils.consentGiven( pixel ) ) {
+                                    tag.loadPixel();
+                                } else {
+                                    tag.disable();
+                                }
+                            };
+                            toggle( Facebook, 'facebook', 'facebook' );
+                            toggle( Analytics, 'analytics', 'analytics' );
+                            toggle( GTM, 'gtm', 'analytics' );
+                            toggle( Pinterest, 'pinterest', 'pinterest' );
+                            toggle( Bing, 'bing', 'bing' );
+                            toggle( OpenAI, 'openai', 'openai' );
+                            toggle( Reddit, 'reddit', 'reddit' );
+
+                            var flags = Utils.resolveConsentValues();
+                            var layers = [ Utils.dataLayerName || Utils.resolveGaDataLayerName() ];
+                            if ( options.gtm ) {
+                                layers.push( Utils.resolveGtmDataLayerName() );
+                            }
+                            layers.forEach( function ( layer, i ) {
+                                if ( layer && layers.indexOf( layer ) === i && Utils.layerHasConsentDefault( layer ) ) {
+                                    // skip when the layer's last consent command already says this
+                                    var l = window[ layer ], last = null;
+                                    for ( var j = l.length; j--; ) {
+                                        if ( l[ j ] && l[ j ][ 0 ] === 'consent' ) {
+                                            last = l[ j ];
+                                            break;
+                                        }
+                                    }
+                                    var same = last && [ 'analytics_storage', 'ad_storage', 'ad_user_data', 'ad_personalization' ].every( function ( k ) {
+                                        return last[ 2 ] && last[ 2 ][ k ] === flags[ k ];
+                                    } );
+                                    if ( !same ) {
+                                        Utils.pushConsent( layer, 'update', flags );
+                                    }
+                                }
+                            } );
+                            if ( window.uetq && options.bing && options.bing.consent_mode && options.bing.consent_mode.ad_storage.enabled ) {
+                                window.uetq.push( 'consent', 'update', { 'ad_storage': Utils.resolveBingAdStorage() } );
+                            }
+
+                            var cookiesNow = Utils.consentGiven( 'pys_cookies', true, true );
+                            if ( cookiesNow && !wcaCookiesGiven ) {
+                                Utils.manageCookies();
+                            }
+                            wcaCookiesGiven = cookiesNow;
+
+                            var identityNow = Utils.consentGiven( 'identity', true, true );
+                            if ( identityNow && !wcaIdentityGiven ) {
+                                Utils.requestPbid();
+                            }
+                            wcaIdentityGiven = identityNow;
+                        }
+
+                        consentDebugLine( trigger, Utils.consentGiven );
+                    };
+
+                    var wcaQueue = function ( trigger ) {
+                        if ( wcaQueued ) {
+                            return;
+                        }
+                        wcaQueued = true;
+                        setTimeout( function () {
+                            wcaApply( trigger );
+                        }, 0 );
+                    };
+
+                    document.addEventListener( 'wp_listen_for_consent_change', function () {
+                        wcaQueue( 'banner change' );
+                    } );
+                    document.addEventListener( 'wp_consent_api_status_change_service', function () {
+                        wcaQueue( 'banner change' );
+                    } );
+                    document.addEventListener( 'wp_consent_type_defined', function () {
+                        wcaState.typeSeen = true;
+                        wcaQueue( 'consent type defined' );
+                    } );
+
+                    if ( wcaWaiting() ) {
+                        wcaState.timer = setTimeout( function () {
+                            wcaState.timedOut = true;
+                            wcaQueue( 'type not set after 3 s' );
+                        }, 3000 );
+                    } else {
+                        wcaRememberType();
+                    }
+                }
+
+                consentDebugLine( 'page load', Utils.consentGiven );
+
             },
 
             setupGDPRData: function ( consent ) {
+                // 047: identity data and PixelYourSite cookies, read live.
+                if ( consent && typeof consent === 'object' ) {
+                    if ( typeof consent.identity === 'undefined' ) {
+                        consent.identity = Utils.consentGiven( 'identity', true, true );
+                    }
+                    if ( typeof consent.pys_cookies === 'undefined' ) {
+                        consent.pys_cookies = Utils.consentGiven( 'pys_cookies', true, true );
+                    }
+                    // Identity data just allowed: the external ID cookie can be stored now.
+                    if ( consent.identity && !options.gdpr.identity_disabled_by_api ) {
+                        Utils.requestPbid();
+                    }
+                }
+                setTimeout( function () {
+                    consentDebugLine( 'banner change', Utils.consentGiven );
+                }, 0 );
                 consent = window.btoa( JSON.stringify( consent ) );
                 Cookies.set( 'pys_consent', consent, { expires: 365, path: '/', domain: cookieDomain() } );
             },
@@ -3526,6 +4125,43 @@
             return eventId;
         }
 
+        /**
+         * Meta "Sensitive Data": remove the selected parameters. A damaged
+         * selection (not an array) removes nothing, and the parameters Meta
+         * needs for the event and for catalog matching are never removed.
+         * Same rules as SensitiveData::filterParams() in PHP.
+         */
+        function filterSensitiveParams(params) {
+            if (options.facebook.enabled_medical && Array.isArray(options.facebook.do_not_track_medical_param)) {
+                var protectedParams = ['value', 'currency', 'num_items', 'content_ids', 'content_type', 'contents'];
+                options.facebook.do_not_track_medical_param.forEach(function (key) {
+                    if (key && protectedParams.indexOf(key) === -1) {
+                        delete params[key];
+                    }
+                });
+            }
+            return params;
+        }
+
+        // disable() stops what PixelYourSite sends. Meta's own script would go
+        // on by itself (automatic events, the _fbp refresh), so a withdrawal on
+        // a page where the pixel already runs is passed on to it, and taken
+        // back when the visitor agrees again. A refusal before the pixel was
+        // loaded here is not: that fbq, if there is one, is not ours.
+        var consentRevoked = false;
+        function revokePixelConsent() {
+            if (initialized && typeof window.fbq === 'function') {
+                window.fbq('consent', 'revoke');
+                consentRevoked = true;
+            }
+        }
+        function grantPixelConsent() {
+            if (consentRevoked && typeof window.fbq === 'function') {
+                window.fbq('consent', 'grant');
+            }
+            consentRevoked = false;
+        }
+
         function fireEvent(name, allData) {
 
             if(typeof window.pys_disable_event_filter === "function" && window.pys_disable_event_filter(name,'facebook')) {
@@ -3537,6 +4173,7 @@
             var params = {};
             var arg = {};
             Utils.copyProperties(data, params);
+            params = filterSensitiveParams(params);
             let eventId = sendFbServerEvent(allData,name,params)
 
 
@@ -3564,10 +4201,11 @@
                 return "facebook";
             },
             isEnabled: function () {
-                return options.hasOwnProperty('facebook');
+                return options.hasOwnProperty('facebook') && !Utils.isSensitiveSearchPage(options.facebook.sensitive_search, window.location);
             },
 
             disable: function () {
+                revokePixelConsent();
                 initialized = false;
             },
             advancedMatching: function () {
@@ -3584,7 +4222,11 @@
                         ln: { field: 'last_name',  hash: false }
                     });
 
-                    if(!advancedMatching.hasOwnProperty("external_id")){
+                    if(!Utils.externalIdConsentGiven()){
+                        // also drops a value the page printed in
+                        delete advancedMatching.external_id;
+                    }
+                    else if(!advancedMatching.hasOwnProperty("external_id")){
                         if (Cookies.get('pbid') || (options.hasOwnProperty('pbid') && options.pbid)) {
                             advancedMatching["external_id"] = Cookies.get('pbid') ? Cookies.get('pbid') : options.pbid;
                         }
@@ -3633,6 +4275,9 @@
                     s.parentNode.insertBefore(t, s)
                 }(window,
                     document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+
+                // Consent is back after a withdrawal on this page.
+                grantPixelConsent();
 
                 // Report the cookie domain here too, not just from
                 // manageCookies(): this runs under the `facebook` pixel's own
@@ -4539,7 +5184,7 @@
             },
             loadPixel: function () {
 
-                if (initialized || !this.isEnabled() || !Utils.consentGiven('analytics')) {
+                if (initialized || !this.isEnabled() || !Utils.consentGiven('gtm')) {
                     return;
                 }
                 datalayer_name = Utils.resolveGtmDataLayerName();
@@ -5168,10 +5813,16 @@
             }, openaiCookieIdentity());
 
             let externalIdAllowed = options.send_external_id
+                && Utils.externalIdConsentGiven()
                 && ! ( options.gdpr && options.gdpr.externalID_disabled_by_api )
                 && ! ( options.cookie
                     && ( options.cookie.disabled_all_cookie
                         || options.cookie.externalID_disabled_by_api ) );
+
+            if (!Utils.externalIdConsentGiven()) {
+                // also drops a value the page printed in
+                delete user.external_id_sha256;
+            }
 
             if (!user.hasOwnProperty('external_id_sha256')
                 && externalIdAllowed
@@ -5576,16 +6227,11 @@
         var cookiesManaged = false;
 
         if (options.gdpr.cookie_law_info_integration_enabled) {
-            var cli_cookie = Cookies.get('cookieyes-consent') ?? Cookies.get('viewed_cookie_policy');
-
-            if (typeof cli_cookie !== 'undefined') {
-                if (cli_cookie === Cookies.get('cookieyes-consent') && getCookieYes('analytics') == 'yes') {
-                    Utils.manageCookies();
-                    cookiesManaged = true;
-                } else if (cli_cookie === Cookies.get('viewed_cookie_policy') && cli_cookie == 'yes') {
-                    Utils.manageCookies();
-                    cookiesManaged = true;
-                }
+            // 047: PixelYourSite cookies follow their own CookieYes category
+            // ("necessary" by default: written from the first page).
+            if ( Utils.consentGiven( 'pys_cookies', true, true ) ) {
+                Utils.manageCookies();
+                cookiesManaged = true;
             }
         }
 
@@ -5594,6 +6240,12 @@
                 if ( CS_Data.cs_script_cat.pys == CS_Data.cs_necessary_cat_id || CS_Data.cs_script_cat.pys == 0 ) {
                     Utils.manageCookies();
                 } else if ( Cookies.get( 'cs_enabled_cookie_term' + CS_Data.test_prefix + '_' + CS_Data.cs_script_cat.pys ) == 'yes' ) {
+                    Utils.manageCookies();
+                }
+            } else if ( wcaActive() ) {
+                // WP Consent API (047): when the banner still has to define the
+                // consent type, the callback in setupGdprCallbacks() does this.
+                if ( Utils.consentGiven( 'pys_cookies', true, true ) ) {
                     Utils.manageCookies();
                 }
             } else if ( ! options.gdpr.cookie_law_info_integration_enabled ) {
@@ -6006,6 +6658,18 @@
         // setup Form Event
         if ( options.dynamicEvents.hasOwnProperty("automatic_event_form")) {
 
+            // MailPoet submits by AJAX only when its endpoint is on this host; otherwise
+            // the form posts natively and is counted on submit.
+            var mailPoetUsesAjax = function () {
+                var url = window.MailPoetForm && window.MailPoetForm.ajax_url;
+                if (!url) {
+                    return false;
+                }
+                var a = document.createElement('a');
+                a.href = url;
+                return a.hostname === window.location.hostname;
+            };
+
             $(document).onFirst('submit', 'form', function (e) {
 
                 var $form = $(this);
@@ -6048,16 +6712,22 @@
                 if ($form.hasClass('wpforms-form') || $form.hasClass('wpforms-ajax-form')) {
                     return;
                 }
-                // exclude Formidable forms
-                /*if ($form.hasClass('frm-show-form')) {
+                // exclude AJAX Formidable forms: reported by frmFormComplete below
+                if ($form.hasClass('frm-show-form') && $form.hasClass('frm_ajax_submit')) {
                     return;
-                }*/
+                }
                 // exclude Ninja Forms forms
                 if ($form.parent().hasClass('nf-form-layout')) {
                     return;
                 }
                 // exclude Fluent forms
                 if ($form.hasClass('frm-fluent-form')) {
+                    return;
+                }
+
+                if (($form.hasClass('mc4wp-form') && !$form.is('[data-pys-redirect]')) || $form.hasClass('srfm-form')
+                    || $form.hasClass('kb-advanced-form') || ($form.hasClass('mailpoet_form') && mailPoetUsesAjax())
+                    || $form.hasClass('metform-form-content') || $form.closest('.mf-form-wrapper').length) {
                     return;
                 }
                 if(!options.enable_success_send_form) {
@@ -6100,9 +6770,12 @@
                 var form_id = $(event.target).attr('data-formid');
                 sendFormAction($(event.target), form_id);
             })
-            $(document).on( 'frmFormComplete', function( event, form, response ) {
-                const form_id = $(form).find('input[name="form_id"]').val();
-                sendFormAction($(event.target), form_id);
+            // Formidable AJAX forms: a message or a redirect (a new tab keeps this page)
+            $(document).on('frmFormComplete frmBeforeFormRedirect', function (event, form, response) {
+                if (event.type === 'frmBeforeFormRedirect' && response && response.openInNewTab) {
+                    return;
+                }
+                sendFormAction($(form), $(form).find('input[name="form_id"]').val());
             });
             // Ninja Forms
             $(document).onFirst('nfFormSubmitResponse', function (event, data) {
@@ -6119,6 +6792,208 @@
                     sendFormAction($(event.target), form_id);
                 });
             });
+
+            // Form plugins below report a confirmed submission in the browser.
+            // A tracking error must never break the plugin that called the listener.
+            var guardFormListener = function (name, listener) {
+                return function () {
+                    try {
+                        return listener.apply(this, arguments);
+                    } catch (e) {
+                        if (options.debug) {
+                            console.warn('[PYS] ' + name + ' listener:', e);
+                        }
+                    }
+                };
+            };
+
+            // Mailchimp for WordPress: the form reloads its page, where the plugin
+            // emits 'subscribed' on window load; premium AJAX forms emit it without
+            // a reload. A form with a redirect is counted on submit (generic handler).
+            try {
+                if ((window.mc4wp && !window.mc4wp.nodeType) || window.mc4wp_submitted_form || document.querySelector('.mc4wp-form')) {
+                    var mc4wpSubmitted = window.mc4wp_submitted_form,
+                        mc4wpReloadId = mc4wpSubmitted && mc4wpSubmitted.id && !mc4wpSubmitted.errors
+                            && (mc4wpSubmitted.event === 'subscribed' || mc4wpSubmitted.event === 'updated_subscriber')
+                            ? String(mc4wpSubmitted.id) : '',
+                        mc4wpReloadSent = false;
+                    var mc4wpFire = function (formId, element) {
+                        if (!formId || $(element).is('[data-pys-redirect]')) {
+                            return;
+                        }
+                        // The submission that reloaded this page is reported on window load,
+                        // when a pixel may still wait for consent: it is queued until loaded.
+                        // It is sent once, whether read from the plugin's record or its event.
+                        if (formId === mc4wpReloadId) {
+                            if (mc4wpReloadSent === 'once') {
+                                mc4wpReloadSent = true;
+                                return;
+                            }
+                            if (!mc4wpReloadSent) {
+                                mc4wpReloadSent = 'once';
+                                sendFormAction($(element), formId, true);
+                                return;
+                            }
+                        }
+                        sendFormAction($(element), formId);
+                    };
+                    // The plugin's documented queue, usable before its script has loaded.
+                    if (!window.mc4wp || typeof window.mc4wp !== 'object' || window.mc4wp.nodeType) {
+                        window.mc4wp = { listeners: [] };
+                    }
+                    if (!window.mc4wp.forms || typeof window.mc4wp.forms.on !== 'function') {
+                        window.mc4wp.listeners = window.mc4wp.listeners || [];
+                        window.mc4wp.forms = {
+                            on: function (evt, cb) {
+                                window.mc4wp.listeners.push({ event: evt, callback: cb });
+                            }
+                        };
+                    }
+                    window.mc4wp.forms.on('subscribed', guardFormListener('Mailchimp for WordPress', function (form) {
+                        if (form && form.id) {
+                            mc4wpFire(String(form.id), form.element);
+                        }
+                    }));
+                    // Init after window load (dynamic options first): the plugin's emission
+                    // is over, its own record of the submission is read instead.
+                    if (document.readyState === 'complete' && mc4wpReloadId) {
+                        mc4wpFire(mc4wpReloadId, document.getElementById(mc4wpSubmitted.element_id));
+                    }
+                }
+            } catch (e) {
+                if (options.debug) {
+                    console.warn('[PYS] Mailchimp for WordPress listener:', e);
+                }
+            }
+
+            // SureForms: REST submission; 'srfm_form_submission_success' comes before
+            // the message or redirect. The same form may be on the page twice, so the
+            // submitted copy is taken from the start event.
+            var sureFormsSubmitted = {};
+            document.addEventListener('srfm_form_submission_start', guardFormListener('SureForms', function (event) {
+                var detail = event && event.detail ? event.detail : {};
+                if (detail.form && detail.formId) {
+                    sureFormsSubmitted[String(detail.formId).replace(/^srfm-form-/, '')] = detail.form;
+                }
+            }));
+            document.addEventListener('srfm_form_submission_success', guardFormListener('SureForms', function (event) {
+                var detail = event && event.detail ? event.detail : {},
+                    elementId = detail.formId ? String(detail.formId) : '',
+                    formId = elementId.replace(/^srfm-form-/, ''),
+                    form = sureFormsSubmitted[formId] || (elementId ? document.getElementById(elementId) : null);
+                if (!formId) {
+                    return;
+                }
+                delete sureFormsSubmitted[formId];
+                sendFormAction($(form), formId);
+            }));
+
+            // MetForm (Elementor widget and Form Builder): 'metform/after_submit' on the
+            // wrapper after the REST call; the Elementor version sends it on failure too.
+            $(document).on('metform/after_submit', guardFormListener('MetForm', function (event, payload) {
+                var response = payload && payload.response ? payload.response : null,
+                    $wrapper = $(event.target).closest('.mf-form-wrapper'),
+                    formId = $wrapper.length ? String($wrapper.attr('data-form-id') || '') : '',
+                    $form = $wrapper.find('form').first();
+                if (!formId || !response || !(response.status == 1 || response.status === true || response.status === 'success' || response.status === 200 || response.success === true)) {
+                    return;
+                }
+                sendFormAction($form.length ? $form : $wrapper, formId);
+            }));
+
+            // Kadence advanced forms: AJAX submission; 'kb-advanced-form-success' comes
+            // before any redirect. The form submitted last is preferred, so a form placed
+            // twice on the page resolves to the right copy.
+            var kadenceLastForm = null;
+            $(document).on('submit', 'form.kb-advanced-form', function () {
+                kadenceLastForm = this;
+            });
+            document.body.addEventListener('kb-advanced-form-success', guardFormListener('Kadence Advanced Forms', function (event) {
+                var uniqueId = event && event.detail && event.detail.uniqueId ? String(event.detail.uniqueId) : '',
+                    lastMatches = kadenceLastForm && uniqueId
+                        && $(kadenceLastForm).find('input[name="_kb_adv_form_id"]').val() === uniqueId,
+                    form = lastMatches ? kadenceLastForm : (uniqueId ? document.getElementById('kb-adv-form-' + uniqueId) : null),
+                    $form = $(form),
+                    formId = $form.length ? String($form.find('input[name="_kb_adv_form_post_id"]').val() || '') : '';
+                if (!formId && /^\d+-cpt-id$/.test(uniqueId)) {
+                    formId = uniqueId.replace(/-cpt-id$/, '');
+                }
+                if (!formId) {
+                    return;
+                }
+                kadenceLastForm = null;
+                sendFormAction($form, formId);
+            }));
+
+            // MailPoet: no JS event. On AJAX success the form gets the class
+            // 'mailpoet_form_successfully_send'; a redirect is read from the AJAX
+            // response, which jQuery reports before the plugin navigates away.
+            var mailPoetFire = guardFormListener('MailPoet', function (form) {
+                var formId = String($(form).find('input[name="data[form_id]"]').val() || '');
+                if (formId && !form.__pysMailPoetSent) {
+                    form.__pysMailPoetSent = true;
+                    sendFormAction($(form), formId);
+                }
+            });
+
+            var mailPoetWatch = function (form) {
+                if (form.__pysMailPoetWatched || typeof MutationObserver === 'undefined') {
+                    return;
+                }
+                form.__pysMailPoetWatched = true;
+                new MutationObserver(function () {
+                    // The form editor preview sets the same class without subscribing.
+                    if (form.classList.contains('mailpoet_form_successfully_send')
+                        && !$(form).parent('.mailpoet_form').data('is-preview')) {
+                        mailPoetFire(form);
+                    }
+                }).observe(form, { attributes: true, attributeFilter: ['class'] });
+            };
+
+            try {
+                document.querySelectorAll('form.mailpoet_form').forEach(mailPoetWatch);
+                if (typeof MutationObserver !== 'undefined' && (window.MailPoetForm || document.querySelector('form.mailpoet_form'))) {
+                    // Forms added later (popups, slide-ins).
+                    new MutationObserver(function (mutations) {
+                        for (var i = 0; i < mutations.length; i++) {
+                            var added = mutations[i].addedNodes;
+                            for (var j = 0; j < added.length; j++) {
+                                var node = added[j];
+                                if (!node || node.nodeType !== 1) {
+                                    continue;
+                                }
+                                if (node.matches && node.matches('form.mailpoet_form')) {
+                                    mailPoetWatch(node);
+                                } else if (node.firstElementChild) {
+                                    node.querySelectorAll('form.mailpoet_form').forEach(mailPoetWatch);
+                                }
+                            }
+                        }
+                    }).observe(document.body, { childList: true, subtree: true });
+
+                    $(document).on('ajaxSuccess', guardFormListener('MailPoet', function (event, xhr, settings, response) {
+                        if (!response || !response.meta || !response.meta.redirect_url || typeof settings.data !== 'string'
+                            || typeof URLSearchParams === 'undefined') {
+                            return;
+                        }
+                        var data = new URLSearchParams(settings.data);
+                        if (data.get('action') !== 'mailpoet' || data.get('endpoint') !== 'subscribers' || data.get('method') !== 'subscribe') {
+                            return;
+                        }
+                        var $forms = $('form.mailpoet_form').filter(function () {
+                            return $(this).find('input[name="data[form_id]"]').val() === data.get('data[form_id]');
+                        });
+                        var $sending = $forms.filter('.mailpoet_form_sending');
+                        if ($forms.length) {
+                            mailPoetFire(($sending.length ? $sending : $forms)[0]);
+                        }
+                    }));
+                }
+            } catch (e) {
+                if (options.debug) {
+                    console.warn('[PYS] MailPoet listener:', e);
+                }
+            }
 
         }
 
@@ -6209,23 +7084,40 @@
         }
     });
 
-    var sendFormAction = function (form_target, formId){
+    /**
+     * @param {jQuery} form_target
+     * @param {string} formId
+     * @param {boolean} [untilLoaded] Queue with the static events, so a pixel that
+     *     is still loading (e.g. waiting for consent) sends it once it is ready.
+     */
+    var sendFormAction = function (form_target, formId, untilLoaded){
         var params = {
             form_id: formId,
             text: form_target.find('[type="submit"]').is('input') ? form_target.find('[type="submit"]').val() :
                 form_target.find('.forminator-button-submit').text() != '' ? form_target.find('.forminator-button-submit').text() :
                     form_target.find('[type="submit"]').text()
         };
+        if (!params.text && form_target.find('#srfm-submit-btn').length) {
+            params.text = form_target.find('#srfm-submit-btn').text().trim();   // SureForms' submit button has no type attribute
+        }
 
         if (options.dynamicEvents.hasOwnProperty("automatic_event_form")) {
             var pixels = Object.keys(options.dynamicEvents.automatic_event_form);
             for (var i = 0; i < pixels.length; i++) {
-                var event = options.dynamicEvents.automatic_event_form[pixels[i]];
-                if (pixels[i] === "tiktok" || pixels[i] === "reddit") {
-                    getPixelBySlag(pixels[i]).fireEvent(event.name, event);
-                } else {
+                var event = Utils.clone(options.dynamicEvents.automatic_event_form[pixels[i]]);
+                if (pixels[i] !== "tiktok" && pixels[i] !== "reddit") {
                     Utils.copyProperties(params, event.params)
                     Utils.copyProperties(Utils.getRequestParams(), event.params);
+                }
+                if (untilLoaded) {
+                    // Not sent yet (pixel still loading): the pixel's own static-event run sends it.
+                    event.fired = !!getPixelBySlag(pixels[i]).fireEvent(event.name, event);
+                    options.staticEvents = options.staticEvents || {};
+                    options.staticEvents[pixels[i]] = options.staticEvents[pixels[i]] || {};
+                    (options.staticEvents[pixels[i]][event.name] = options.staticEvents[pixels[i]][event.name] || []).push(event);
+                } else if (pixels[i] === "tiktok" || pixels[i] === "reddit") {
+                    getPixelBySlag(pixels[i]).fireEvent(event.name, event);
+                } else {
                     getPixelBySlag(pixels[i]).onFormEvent(event);
                 }
             }
@@ -6282,6 +7174,14 @@ function getUrlParameter(sParam) {
     return false;
 };
 function getCookieYesCategory(pixel) {
+    // 047: the two PixelYourSite data sets have their own selectors on the CookieYes card.
+    var gdpr = ( window.pysOptions && window.pysOptions.gdpr ) || {};
+    if ( pixel === 'identity' ) {
+        return gdpr.cookie_law_info_identity_category || 'advertisement';
+    }
+    if ( pixel === 'pys_cookies' ) {
+        return gdpr.cookie_law_info_pys_cookies_category || 'necessary';
+    }
     return ['analytics', 'ga', 'gtm'].indexOf(pixel) !== -1 ? 'analytics' : 'advertisement';
 }
 function getCookieYes(key) {

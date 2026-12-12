@@ -14,7 +14,9 @@
  *    (product_id / product_sku) and is never empty.
  *  - Group ID (getWooProductGroupId): the variable parent used to tie its
  *    variations together (Meta / TikTok `product_group` events, the feed's
- *    item_group_id). Always the parent's post ID, never the SKU.
+ *    item_group_id). The parent's post ID, or the parent's SKU when the tag's
+ *    "Use the parent SKU for item group if it exists" switch is on and the
+ *    parent has one. Never a variation's SKU and never follows the ID source.
  *
  * Both get the tag's prefix and suffix.
  */
@@ -29,6 +31,21 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Option key of the per-tag "If a variation has no SKU of its own" setting.
  */
 const WOO_CONTENT_ID_VARIATION_SKU_KEY = 'woo_content_id_variation_sku';
+
+/**
+ * Option key of the per-tag "Use the parent SKU for item group if it exists" switch.
+ */
+const WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY = 'woo_content_id_group_parent_sku';
+
+/**
+ * Slugs of the tags whose events carry a group ID (the `product_group`
+ * ViewContent). Everything else that needs this list (feed ID check, MCP) asks here.
+ *
+ * @return string[]
+ */
+function getWooGroupIdModuleSlugs() {
+	return array( 'facebook', 'tiktok' );
+}
 
 /**
  * Resolve the raw item ID (before prefix/suffix) for a product post ID.
@@ -159,6 +176,10 @@ function getWooProductItemId( $product_id, $settings, $trim = false ) {
 /**
  * Group ID: the variable parent's post ID with prefix and suffix.
  *
+ * When the tag's "Use the parent SKU for item group if it exists" switch is on
+ * and the parent has a SKU, the parent's SKU is used instead of its post ID.
+ * It is always the parent's SKU, never a variation's own.
+ *
  * Accepts either the parent's or a variation's post ID.
  *
  * @param int|string $product_id
@@ -177,7 +198,20 @@ function getWooProductGroupId( $product_id, $settings, $trim = false ) {
 
 	if ( $product && $product->is_type( 'variation' ) && $product->get_parent_id() ) {
 		$product_id = $product->get_parent_id();
+		// From here on the parent is the product we describe.
+		$product = pysWooGetProduct( $product_id );
 	}
 
-	return applyWooContentIdAffixes( (string) $product_id, $settings, $trim );
+	$group_id = (string) $product_id;
+
+	// An orphan variation (no parent ID) stays a variation: never use its own SKU.
+	if ( $settings->getOption( WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY, false ) && $product && ! $product->is_type( 'variation' ) ) {
+		// A SKU of "0" is valid, so compare the string instead of using empty().
+		$parent_sku = trim( (string) $product->get_sku() );
+		if ( $parent_sku !== '' ) {
+			$group_id = $parent_sku;
+		}
+	}
+
+	return applyWooContentIdAffixes( $group_id, $settings, $trim );
 }

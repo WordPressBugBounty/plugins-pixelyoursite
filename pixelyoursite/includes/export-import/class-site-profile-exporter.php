@@ -108,7 +108,7 @@ class SiteProfileExporter {
 
             $value = $instance->getOption( $key );
 
-            if ( strpos( $key, 'automatic_event' ) === 0 ) {
+            if ( SiteProfileConfig::isAutomaticEventKey( $key ) ) {
                 if ( $include_ae ) {
                     $automatic_events[ $key ] = $value;
                 }

@@ -44,6 +44,7 @@ class GATags extends Settings {
 		);
 
         add_action('init', array($this, 'init'));
+        add_filter( 'pys_gatags_settings_sanitize_gtag_datalayer_name_field', 'PixelYourSite\\pys_sanitize_datalayer_name' );
 	}
 
     public function init()
@@ -78,7 +79,7 @@ class GATags extends Settings {
                 $dataLayerName = 'dataLayerPYS';
                 break;
             case 'custom':
-                $dataLayerName = $this->getOption('gtag_datalayer_name');
+                $dataLayerName = pys_sanitize_datalayer_name( $this->getOption('gtag_datalayer_name') );
                 break;
         }
 
@@ -118,7 +119,7 @@ class GATags extends Settings {
                 $dataLayerName = 'dataLayerPYS';
                 break;
             case 'custom':
-                $dataLayerName = $this->getOption('gtag_datalayer_name');
+                $dataLayerName = pys_sanitize_datalayer_name( $this->getOption('gtag_datalayer_name') );
                 break;
         }
 

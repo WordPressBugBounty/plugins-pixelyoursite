@@ -778,7 +778,9 @@ class ServerEventHelper {
         $customProperties = array();
 
 
-        if(isset($data['category_name'])) {
+        // content_category is filled from category_name, so selecting only
+        // "Content Category" must still stop it here.
+        if(isset($data['category_name']) && !SensitiveData::removes('content_category')) {
             $customData->setContentCategory($data['category_name']);
         }
 

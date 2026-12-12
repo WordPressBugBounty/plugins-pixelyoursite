@@ -160,6 +160,18 @@ use PixelYourSite\Facebook\Helpers;
                                 </div>
 
                                 <div>
+                                    <div class="d-flex align-items-center mb-4">
+                                        <?php Facebook()->render_switcher_input( 'woo_content_id_group_parent_sku' ); ?>
+                                        <h4 class="switcher-label secondary_heading">Use the parent SKU for item group if it exists</h4>
+                                    </div>
+
+                                    <p class="form-text">A variable product viewed before a variation is selected is sent as a product
+                                        group. Turn this ON when your catalog uses the parent product's SKU as <code>item_group_id</code>.
+                                        If the parent has no SKU, its product ID is sent. Not used while "Treat variable products like
+                                        simple products" is ON.</p>
+                                </div>
+
+                                <div>
                                     <div class="mb-8">
                                         <label class="primary_heading">ID prefix</label>
                                     </div>

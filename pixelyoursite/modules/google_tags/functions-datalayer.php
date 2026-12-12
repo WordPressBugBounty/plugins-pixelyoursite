@@ -7,6 +7,30 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
+ * A data layer name, or the default when the value is not an acceptable one.
+ *
+ * The gtag name is printed as a bare identifier in inline scripts and as the `l`
+ * parameter of the gtag.js URL, so only a JavaScript identifier gets through. The
+ * GTM name is always printed as a quoted property name (`window["..."]`), so it
+ * may also hold dots and hyphens, which some containers use.
+ *
+ * Used when the setting is saved (as a sanitizer filter) and, for gtag, again
+ * when it is read: an older value may still be stored.
+ *
+ * @param mixed  $name       Submitted or stored name.
+ * @param string $default    Name to fall back to.
+ * @param bool   $identifier True for a name that is printed as a bare identifier.
+ * @return string
+ */
+function pys_sanitize_datalayer_name( $name, $default = 'dataLayerPYS', $identifier = true ) {
+
+    $name    = is_string( $name ) ? trim( $name ) : '';
+    $pattern = $identifier ? '/^[A-Za-z_$][A-Za-z0-9_$]*$/' : '/^[A-Za-z_$][A-Za-z0-9_$.\-]*$/';
+
+    return preg_match( $pattern, $name ) ? $name : $default;
+}
+
+/**
  * Move every Google tag (gtag.js) snippet on the page onto the data layer PYS uses.
  *
  * PYS loads gtag.js with `&l=<name>`, so a second gtag.js snippet printed by a theme,
@@ -25,6 +49,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * (task 44247592) and a consent default landing in the wrong layer. Nothing outside a
  * recognised block is rewritten: a `gtag('event', …)` call elsewhere goes through the
  * global helper and needs no rename.
+ *
+ * A block that loads a GTM container itself is not a Google tag snippet either, even
+ * with a top-level helper: see pys_gtag_block_loads_gtm_container().
  *
  * A recognised block that does not declare the layer itself gets a
  * `window.<name> = window.<name> || [];` line prepended, so the renamed push is safe
@@ -102,6 +129,10 @@ function pys_rename_gtag_snippet( $body, $dataLayerName ) {
         return $body;
     }
 
+    if ( pys_gtag_block_loads_gtm_container( $body ) ) {
+        return $body;
+    }
+
     $renamed = preg_replace_callback(
         '/(?<![\w$])dataLayer(?![\w$])/',
         function () use ( $dataLayerName ) {
@@ -125,6 +156,32 @@ function pys_rename_gtag_snippet( $body, $dataLayerName ) {
     }
 
     return $renamed;
+}
+
+/**
+ * Whether an inline block loads a GTM container itself and is not a Google tag snippet.
+ *
+ * Complianz prints its Consent Mode set-up for GTM as one block: a top-level `gtag`
+ * helper, the consent default and the container loader. That block feeds the
+ * container's data layer. Renaming it also renamed the `l!='dataLayer'` test inside the
+ * loader, so the container loaded on `dataLayer` while the consent commands and
+ * `gtm.start` went to our layer, and the container never saw the visitor's choice
+ * (task 44996336).
+ *
+ * A block that also calls `gtag('js', …)` is a Google tag snippet with a container
+ * loader pasted next to it: its `config` has to reach the layer gtag.js reads, so it
+ * keeps being renamed.
+ *
+ * @param string $body The JavaScript between `<script …>` and `</script>`.
+ * @return bool
+ */
+function pys_gtag_block_loads_gtm_container( $body ) {
+
+    if ( ! preg_match( '/[\'"]gtm\.start[\'"]/', $body ) ) {
+        return false;
+    }
+
+    return ! preg_match( '/(?<![\w$.])gtag\s*\(\s*[\'"]js[\'"]/', $body );
 }
 
 /**

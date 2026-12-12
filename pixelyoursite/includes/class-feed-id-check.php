@@ -221,6 +221,13 @@ class FeedIdCheck {
 		$as_simple = (bool) $module->getOption( 'woo_variable_as_simple', false );
 		$rule      = (string) $module->getOption( WOO_CONTENT_ID_VARIATION_SKU_KEY, 'parent_sku' );
 
+		// Only Meta and TikTok send a group ID, and only while variable products are not treated as simple.
+		if ( $as_simple || ! in_array( $slug, getWooGroupIdModuleSlugs(), true ) ) {
+			$group = 'none';
+		} else {
+			$group = $module->getOption( WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY, false ) ? 'parent_sku' : 'parent_id';
+		}
+
 		return array(
 			'kind'          => 'rule',
 			'source'        => $source,
@@ -230,6 +237,7 @@ class FeedIdCheck {
 			'variation_sku' => 'variation_id' === $rule ? 'variation_id' : 'parent_sku',
 			'as_simple'     => $as_simple,
 			'parents'       => $as_simple ? 'parent_only' : ( 'google' === $platform ? 'both' : 'variations' ),
+			'group'         => $group,
 		);
 	}
 
@@ -263,6 +271,9 @@ class FeedIdCheck {
 			'suffix'        => isset( $id_config['suffix'] ) ? (string) $id_config['suffix'] : '',
 			'variation_sku' => ( isset( $id_config['variation_sku'] ) && 'variation_id' === $id_config['variation_sku'] ) ? 'variation_id' : 'parent_sku',
 			'parents'       => $mode,
+			// No released feed plugin reports group_id yet and writes the parent's post ID; a later version may report it.
+			'group'         => ( isset( $id_config['group_id'] ) && 'parent_sku' === $id_config['group_id'] ) ? 'parent_sku' : 'parent_id',
+			'group_setting' => isset( $id_config['group_id'] ),
 		);
 	}
 
@@ -275,6 +286,8 @@ class FeedIdCheck {
 			'suffix'        => '',
 			'variation_sku' => 'parent_sku',
 			'parents'       => 'variations',
+			'group'         => 'parent_id',
+			'group_setting' => false,
 		);
 	}
 
@@ -525,6 +538,11 @@ class FeedIdCheck {
 		}
 		$rows[] = array( 'key' => 'variable', 'ok' => $ok, 'pys' => $pys['parents'], 'src' => $src['parents'], 'note' => $note );
 
+		// A module that sends no group ID has nothing to compare.
+		$pys_group = isset( $pys['group'] ) ? $pys['group'] : 'none';
+		$src_group = isset( $src['group'] ) ? $src['group'] : 'parent_id';
+		$rows[]    = array( 'key' => 'group', 'ok' => 'none' === $pys_group || $pys_group === $src_group, 'pys' => self::groupRuleLabel( $pys_group ), 'src' => self::groupRuleLabel( $src_group ), 'note' => '' );
+
 		return $rows;
 	}
 
@@ -763,6 +781,7 @@ class FeedIdCheck {
 			'diff_prefix'              => 'Prefix: {who} sends {a}; {source} uses {b}.',
 			'diff_suffix'              => 'Suffix: {who} sends {a}; {source} uses {b}.',
 			'diff_variation_sku'       => 'If a variation has no SKU of its own: {who} sends {a}; {source} uses {b}.',
+			'diff_group'               => 'Product group ID: {who} sends {a}; {source} uses {b}.',
 			'diff_variable'            => 'Variable products: {note}',
 			'diff_variable_parent'     => 'PixelYourSite sends only the parent product; the feed has no parent rows.',
 			'diff_variable_variations' => 'PixelYourSite sends variations; the feed lists only parent products.',
@@ -770,6 +789,7 @@ class FeedIdCheck {
 			'empty'                    => 'empty',
 			'fix_own'                  => 'If {platform} uses this feed as its catalog: in the {where} ID settings set {settings}. If not, ignore this.',
 			'fix_own_alt'              => 'Or change the feed {feed} instead. Changing the IDs of a catalog in use can disrupt running ads, so we suggest changing PixelYourSite.',
+			'fix_group_feed_fixed'     => 'Product Catalog Feed Pro always writes the parent\'s product ID as item_group_id, so this can only be changed in PixelYourSite.',
 			'fix_own_feed_only'        => 'PixelYourSite can\'t use this feed\'s ID source. If {platform} uses this feed as its catalog, change the feed {feed}: set {settings}. If not, ignore this.',
 			'fix_own_feed_only_side'   => 'Changing the IDs of a catalog in use can disrupt running ads.',
 			'edit_feed'                => 'edit feed',
@@ -803,6 +823,8 @@ class FeedIdCheck {
 			'patterns_title'           => 'What PixelYourSite sends',
 			'patterns_intro'           => 'For catalogs PixelYourSite can\'t read (other plugins, Google Sheets, external services, manual uploads): compare their ID column with these patterns.',
 			'pattern_sku_rule'         => 'a variation without its own SKU',
+			'pattern_group'            => 'a variable product with no variation selected (product group)',
+			'pattern_group_no_sku'     => 'a parent without a SKU',
 			'pattern_fb4w'             => '{SKU}_{post ID}, or wc_post_id_{post ID} without a SKU',
 			'wpml_note'                => 'WPML unified IDs are not covered by this check.',
 			'suggest_title'            => 'Suggested settings for {module}',
@@ -847,6 +869,10 @@ class FeedIdCheck {
 		return 'variation_id' === $rule ? 'Use the variation ID' : 'Use the parent\'s SKU';
 	}
 
+	public static function groupRuleLabel( $rule ) {
+		return 'parent_sku' === $rule ? 'the parent\'s SKU' : 'the parent\'s product ID';
+	}
+
 	public static function parentsLabel( $mode ) {
 		switch ( $mode ) {
 			case 'parent_only': return 'Parent only';
@@ -862,6 +888,7 @@ class FeedIdCheck {
 			case 'woo_content_id_prefix':           return 'ID prefix';
 			case 'woo_content_id_suffix':           return 'ID suffix';
 			case 'woo_variable_as_simple':          return 'Treat variable products like simple products';
+			case WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY: return 'Use the parent SKU for item group if it exists';
 			case 'woo_content_id_custom_field_name': return 'Custom field meta key';
 		}
 		return $key;
@@ -874,6 +901,7 @@ class FeedIdCheck {
 			case WOO_CONTENT_ID_VARIATION_SKU_KEY:
 				return self::ruleLabel( $value );
 			case 'woo_variable_as_simple':
+			case WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY:
 				return $value ? 'On' : 'Off';
 		}
 		return '' === (string) $value ? '(' . self::message( 'empty' ) . ')' : '<code>' . esc_html( $value ) . '</code>';
@@ -913,6 +941,15 @@ class FeedIdCheck {
 		if ( 'product_sku' === $profile['source'] ) {
 			$fallback = 'variation_id' === $profile['variation_sku'] ? '{variation ID}' : '{parent SKU}';
 			$out     .= '; ' . esc_html( self::message( 'pattern_sku_rule' ) ) . ' → <code>' . esc_html( $profile['prefix'] . $fallback . $profile['suffix'] ) . '</code>';
+		}
+		$group = isset( $profile['group'] ) ? $profile['group'] : 'none';
+		if ( 'none' !== $group && ! ( 'product_id' === $profile['source'] && 'parent_id' === $group ) ) {
+			if ( 'parent_sku' === $group ) {
+				$out .= '; ' . esc_html( self::message( 'pattern_group' ) ) . ' → <code>' . esc_html( $profile['prefix'] . '{parent SKU}' . $profile['suffix'] ) . '</code>'
+					. '; ' . esc_html( self::message( 'pattern_group_no_sku' ) ) . ' → <code>' . esc_html( $profile['prefix'] . '{post ID}' . $profile['suffix'] ) . '</code>';
+			} else {
+				$out .= '; ' . esc_html( self::message( 'pattern_group' ) ) . ' → <code>' . esc_html( $profile['prefix'] . '{parent post ID}' . $profile['suffix'] ) . '</code>';
+			}
 		}
 		return $out;
 	}
@@ -987,6 +1024,9 @@ class FeedIdCheck {
 				case 'variation_sku':
 					$lines[] = self::message( 'diff_variation_sku', array( '{who}' => esc_html( $who ), '{a}' => esc_html( $row['pys'] ), '{b}' => esc_html( $row['src'] ), '{source}' => esc_html( $src_short ) ) );
 					break;
+				case 'group':
+					$lines[] = self::message( 'diff_group', array( '{who}' => esc_html( $who ), '{a}' => esc_html( $row['pys'] ), '{b}' => esc_html( $row['src'] ), '{source}' => esc_html( $src_short ) ) );
+					break;
 				case 'variable':
 					$lines[] = self::message( 'diff_variable', array( '{note}' => esc_html( $row['note'] ) ) );
 					break;
@@ -1051,7 +1091,19 @@ class FeedIdCheck {
 			$phrases[] = '“' . esc_html( self::fieldLabel( 'woo_variable_as_simple' ) ) . '” <b>' . ( $pys['as_simple'] ? 'off' : 'on' ) . '</b>';
 			$feed[]    = '“Variable products” = <b>' . esc_html( self::parentsLabel( 'both' ) ) . '</b>';
 		}
-		return array( 'can_copy' => $can_copy && ! empty( $values ), 'values' => $values, 'phrases' => $phrases, 'feed_phrases' => $feed );
+		$feed_alt = true;
+		if ( in_array( 'group', $diffs, true ) ) {
+			$use_sku = isset( $src_profile['group'] ) && 'parent_sku' === $src_profile['group'];
+			$values[ WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY ] = $use_sku;
+			$phrases[] = '“' . esc_html( self::fieldLabel( WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY ) ) . '” <b>' . ( $use_sku ? 'on' : 'off' ) . '</b>';
+			if ( ! empty( $src_profile['group_setting'] ) ) {
+				$feed[] = 'product group ID = <b>' . esc_html( self::groupRuleLabel( $pys['group'] ) ) . '</b>';
+			} else {
+				// The feed plugin has no setting for it, so the feed can't be the side that changes.
+				$feed_alt = false;
+			}
+		}
+		return array( 'can_copy' => $can_copy && ! empty( $values ), 'values' => $values, 'phrases' => $phrases, 'feed_phrases' => $feed, 'feed_alt' => $feed_alt );
 	}
 
 	/**
@@ -1221,7 +1273,11 @@ class FeedIdCheck {
 				$where = self::moduleNames()[ $slug ];
 				echo '<p class="pfc-fix">' . self::message( 'fix_own', array( '{platform}' => esc_html( $name ), '{where}' => esc_html( $where ), '{settings}' => implode( ', ', $sugg['phrases'] ) ) ) . self::settingsLink( $slug ) . '</p>';
 			}
-			echo '<p class="pfc-side">' . self::message( 'fix_own_alt', array( '{feed}' => esc_html( $feed ) ) ) . $edit . '</p>';
+			if ( $sugg['feed_alt'] ) {
+				echo '<p class="pfc-side">' . self::message( 'fix_own_alt', array( '{feed}' => esc_html( $feed ) ) ) . $edit . '</p>';
+			} else {
+				echo '<p class="pfc-side">' . esc_html( self::message( 'fix_group_feed_fixed' ) ) . '</p>';
+			}
 			return;
 		}
 
@@ -1243,7 +1299,7 @@ class FeedIdCheck {
 		foreach ( $values as $key => $value ) {
 			$current = $module->getOption( $key );
 			$rule_becomes_active = WOO_CONTENT_ID_VARIATION_SKU_KEY === $key && 'product_sku' !== $module->getOption( 'woo_content_id' );
-			if ( 'woo_variable_as_simple' === $key ) {
+			if ( 'woo_variable_as_simple' === $key || WOO_CONTENT_ID_GROUP_PARENT_SKU_KEY === $key ) {
 				$current = (bool) $current;
 				if ( $current === (bool) $value ) {
 					continue;

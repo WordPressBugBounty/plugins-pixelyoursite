@@ -867,6 +867,7 @@ final class PYS extends Settings implements Plugin {
                 'bing_disabled_by_api'       => apply_filters( 'pys_disable_bing_by_gdpr', false ),
                 'reddit_disabled_by_api'     => apply_filters( 'pys_disable_reddit_by_gdpr', false ),
                 'openai_disabled_by_api'     => apply_filters( 'pys_disable_openai_by_gdpr', false ),
+                'identity_disabled_by_api'   => apply_filters( 'pys_disable_identity_by_gdpr', false ),
                 'externalID_disabled_by_api' => apply_filters( 'pys_disable_externalID_by_gdpr', false ),
                 'analytics_storage_value'    => $pys_analytics_storage_mode
                     ? ( apply_filters( 'pys_analytics_storage_mode', true ) ? 'granted' : 'denied' ) : null,
@@ -1082,7 +1083,9 @@ final class PYS extends Settings implements Plugin {
             'YoudaoBot', 'OpenSiteExplorer', 'Linkfluence', 'YaK', 'ContentKing', 'Spinn3r', 'PhantomJS',
             'HeadlessChrome', 'snapchat_preview', 'Snap URL Preview', 'Pingdom', 'Googlebot-Mobile', 'Barkrowler',
             // CrawlerDetect does not flag a bare "meta-externalads/1.1".
-            'meta-externalads', 'meta-externalagent'
+            'meta-externalads', 'meta-externalagent',
+            // FastPixel page optimizer: headless Chrome with a custom UA, webdriver off.
+            'FastPixel'
         );
     }
 
@@ -1236,6 +1239,7 @@ final class PYS extends Settings implements Plugin {
                 'bing_disabled_by_api' => apply_filters( 'pys_disable_bing_by_gdpr', false ),
                 'openai_disabled_by_api' => apply_filters( 'pys_disable_openai_by_gdpr', false ),
                 'reddit_disabled_by_api' => apply_filters( 'pys_disable_reddit_by_gdpr', false ),
+                'identity_disabled_by_api' => apply_filters( 'pys_disable_identity_by_gdpr', false ),
                 'externalID_disabled_by_api' => apply_filters( 'pys_disable_externalID_by_gdpr', false ),
                 'disabled_all_cookie'       => apply_filters( 'pys_disable_all_cookie', false ),
                 'disabled_start_session_cookie' => apply_filters( 'pys_disabled_start_session_cookie', false ),
